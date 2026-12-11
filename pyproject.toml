@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "picky-pic"
+version = "1.0.0"
+description = "Assembler and analysing disassembler for the PIC12C508A baseline PIC"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{name = "PICky contributors"}]
+keywords = ["pic", "pic12c508a", "assembler", "disassembler", "firmware", "reverse-engineering"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Assemblers",
+    "Topic :: Software Development :: Disassemblers",
+]
+dependencies = []
+
+[project.scripts]
+picky = "picky.cli:main"
+picky-asm = "picky.assembler.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["picky*"]
+exclude = ["tests*", "local*"]

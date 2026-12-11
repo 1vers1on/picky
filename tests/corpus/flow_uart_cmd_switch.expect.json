@@ -1,0 +1,67 @@
+{
+  "description": "Single-character serial command interpreter. Bit-banged 2400 baud 8N1 UART: RX on GP3 (input-only pin), TX on GP2. Sends a '>' prompt, receives one byte, and dispatches it with a switch/case: '1'/'0' turn LED1 (GP0) on/off, 'T' or 't' toggles LED2 (GP1), 'R'/'r' switch a relay on GP4, 'B' beeps a piezo on GP5 (~2.36 kHz, ~53 ms), 'S' replies with the GPIO port value as two ASCII hex digits (via a RETLW hex-digit table), CR and LF are silently ignored, anything else is answered with '!'. Successful commands reply '+'. The first part of the dispatch is a cumulative XOR chain (each xorlw constant is the XOR of the previous and the current case character); the second part is an if/else-if chain that reloads W and skips inline case bodies with btfss/goto.",
+  "clock_hz": 4000000,
+  "functions": [
+    {"addr": "0x000", "name": "reset", "role": "init", "params": "W = OSCCAL", "returns": "", "notes": "movwf OSCCAL; goto init (0x048)"},
+    {"addr": "0x002", "name": "hex_digit", "role": "table", "params": "W = value (low nibble used, andlw 0x0F)", "returns": "W = ASCII '0'-'9','A'-'F'", "notes": "16-entry RETLW table generated with dt"},
+    {"addr": "0x014", "name": "half_bit", "role": "delay", "params": "", "returns": "W = 0", "notes": "half UART bit delay: movlw 66 then goto dly_entry (0x017), sharing bit_delay's tail; 207 cycles incl. call"},
+    {"addr": "0x016", "name": "bit_delay", "role": "delay", "params": "", "returns": "W = 0", "notes": "one UART bit delay: movlw 134, decfsz loop, goto $+1 trim; 409 cycles incl. call"},
+    {"addr": "0x01C", "name": "uart_tx", "role": "uart_tx", "params": "W = byte to send", "returns": "W = 0", "notes": "8N1 LSB-first on GP2, 417-cycle bit time (~2398 baud); start bit bcf, stop bit bsf; uses txbyte(0x08), bitcnt(0x09)"},
+    {"addr": "0x02F", "name": "uart_rx", "role": "uart_rx", "params": "", "returns": "rxbyte (0x07) = received byte; W clobbered (RETLW 0)", "notes": "blocks on GP3 falling edge, re-checks at mid start bit (glitch reject), samples 8 bits LSB first via rrf with 416-cycle loop, waits into stop bit"},
+    {"addr": "0x03F", "name": "beep", "role": "sound", "params": "", "returns": "W = 0", "notes": "toggles GP5 250 times with half_bit between toggles (~2.36 kHz, ~53 ms); nests to half_bit (depth 2)"},
+    {"addr": "0x048", "name": "init", "role": "init", "params": "", "returns": "", "notes": "GPIO=0x04 (TX idle high), OPTION=0x8F, TRIS=0x08; falls into main_loop"},
+    {"addr": "0x04E", "name": "main_loop", "role": "main", "params": "", "returns": "", "notes": "send '>' prompt, then rx_again (0x050): uart_rx and dispatch"},
+    {"addr": "0x07D", "name": "nak", "role": "command_handler", "params": "", "returns": "", "notes": "default case: send '!' and goto main_loop"},
+    {"addr": "0x080", "name": "cmd_led1_on", "role": "command_handler", "params": "", "returns": "", "notes": "case '1': bsf GPIO,0; goto ack"},
+    {"addr": "0x082", "name": "cmd_led1_off", "role": "command_handler", "params": "", "returns": "", "notes": "case '0': bcf GPIO,0; goto ack"},
+    {"addr": "0x084", "name": "cmd_toggle", "role": "command_handler", "params": "", "returns": "", "notes": "case 'T' and 't': xorwf GPIO with 0x02 (toggle GP1); goto ack"},
+    {"addr": "0x087", "name": "cmd_relay_on", "role": "command_handler", "params": "", "returns": "", "notes": "case 'R': bsf GPIO,4; goto ack"},
+    {"addr": "0x089", "name": "cmd_relay_off", "role": "command_handler", "params": "", "returns": "", "notes": "case 'r': bcf GPIO,4; falls through into ack"},
+    {"addr": "0x08A", "name": "ack", "role": "command_handler", "params": "", "returns": "", "notes": "send '+' and goto main_loop"}
+  ],
+  "tables": [
+    {"addr": "0x004", "kind": "retlw", "entries": 16, "notes": "ASCII hex digits \"0123456789ABCDEF\"; indexed by W via addwf PCL,F at 0x003 after andlw 0x0F at 0x002"}
+  ],
+  "variables": [
+    {"addr": "0x07", "name": "rxbyte", "role": "buffer (received character, uart_rx output)"},
+    {"addr": "0x08", "name": "txbyte", "role": "shift buffer for uart_tx"},
+    {"addr": "0x09", "name": "bitcnt", "role": "bit counter for uart_tx/uart_rx"},
+    {"addr": "0x0A", "name": "dcnt", "role": "delay counter for bit_delay/half_bit"},
+    {"addr": "0x0B", "name": "tmp", "role": "temp (GPIO snapshot for 'S' command)"},
+    {"addr": "0x0C", "name": "bcnt", "role": "beep toggle counter"}
+  ],
+  "io_setup": [
+    {"addr": "0x04B", "instr": "option", "value": "0x8F", "meaning": "wake-up disabled, weak pull-ups ON (GP3 RX), T0CS=0 so GP2 can be TX output, prescaler to WDT"},
+    {"addr": "0x04D", "instr": "tris", "value": "0x08", "meaning": "GP3 input (RXD); GP0,GP1,GP2(TXD),GP4,GP5 outputs"}
+  ],
+  "timing": [
+    {"call_site_or_routine": "0x016", "cycles": 409, "exact": true, "notes": "bit_delay including CALL (2) and RETLW (2): 2+1+1+(3*134-1)+2+2"},
+    {"call_site_or_routine": "0x014", "cycles": 207, "exact": true, "notes": "half_bit including CALL and RETLW: 2+1+2(goto)+1+(3*66-1)+2+2"},
+    {"call_site_or_routine": "0x023", "cycles": 417, "exact": true, "notes": "uart_tx data-bit loop period (rrf + 4-cycle set/clear + call bit_delay 409 + decfsz/goto 3) = 417 us -> 2398 baud; individual edges jitter +/-2 cycles"},
+    {"call_site_or_routine": "0x01C", "cycles": 4165, "exact": true, "notes": "complete uart_tx call for any byte, including CALL and RETLW (10 bit times)"},
+    {"call_site_or_routine": "0x036", "cycles": 416, "exact": true, "notes": "uart_rx sampling loop period (call bit_delay 409 + bcf + btfsc/bsf 2 + rrf + decfsz + goto 2)"},
+    {"call_site_or_routine": "0x03F", "cycles": 53006, "exact": true, "notes": "beep including CALL and RETLW; half period 212 cycles -> ~2358 Hz tone"}
+  ],
+  "behaviors": [
+    "software UART at ~2400 baud 8N1: RX on GP3, TX on GP2 (idle high)",
+    "prints '>' prompt and waits for a single-character command",
+    "'1' turns GP0 on, '0' turns GP0 off, 'T' or 't' toggles GP1, 'R' sets GP4, 'r' clears GP4",
+    "'B' sounds a ~2.36 kHz beep on GP5 for ~53 ms",
+    "'S' sends the GPIO port value as two hex ASCII characters using a lookup table",
+    "carriage return (0x0D) and line feed (0x0A) are ignored without re-sending the prompt",
+    "unknown characters are answered with '!', handled commands with '+'",
+    "uart_rx rejects start-bit glitches by re-sampling GP3 at mid-start-bit",
+    "characters arriving while a command is executing (e.g. during the beep) are lost (no buffering)"
+  ],
+  "edge_cases": [
+    "cumulative XOR switch at 0x052-0x069: literals 0x31,0x01,0x64,0x20,0x26,0x20,0x7F,0x07 actually test rxbyte == '1','0','T','t','R','r',CR,LF respectively; W is never reloaded between cases",
+    "second chain at 0x06A-0x073 reloads W (movf rxbyte,W) and uses btfss STATUS,Z / goto to SKIP inline case bodies ('B' at 0x06E, 'S' at 0x074) -- opposite polarity to the first chain",
+    "two case labels ('T' at 0x05A and 't' at 0x05D) branch to the same handler 0x084",
+    "goto rx_again (0x050) targets the middle of main_loop, skipping the prompt",
+    "half_bit (0x014) and bit_delay (0x016) are two entry points sharing one tail at 0x017 (half_bit enters via goto)",
+    "goto $+1 at 0x01A is a 2-cycle NOP used for timing, not real control flow",
+    "uart_rx returns its result in RAM (rxbyte) because RETLW 0 overwrites W; caller reads it with movf rxbyte,W at 0x051",
+    "cmd_relay_off (0x089) falls through into ack (0x08A)",
+    "factory OSCCAL movlw 0x4C at reset vector 0x1FF"
+  ]
+}

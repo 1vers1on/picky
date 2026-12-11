@@ -1,0 +1,57 @@
+{
+  "description": "Five-LED pattern player (LEDs on GP0,GP1,GP2,GP4,GP5; MODE button on GP3 with pull-up) whose init and main loop live in the upper half of program memory (0x100-0x11B) while all subroutines, tables and jump targets are in the lower half, as required by the 12C508A (CALL and PCL writes clear PC bit 8). Every ~121 ms main_loop looks up the current mode in a RETLW table that returns the low byte of a handler address and jumps to it with movwf PCL. Handlers (bar graph from a table, Knight-Rider scanner from a table, all-LED blink, 8-bit Galois LFSR sparkle) compute a pattern in W and goto 'show' in the upper half, which writes GPIO, increments the frame counter, waits 120 ms (TMR0-based delay) and edge-detects the button to advance the mode. The three tables are packed so the last entry is exactly at 0x0FF.",
+  "clock_hz": 4000000,
+  "functions": [
+    {"addr": "0x000", "name": "reset", "role": "init", "params": "W = OSCCAL", "returns": "", "notes": "movwf OSCCAL; goto init at 0x100 (upper half)"},
+    {"addr": "0x002", "name": "delay_ms", "role": "delay", "params": "W = milliseconds", "returns": "W = 0", "notes": "TMR0-based: clrf TMR0 then poll until TMR0 >= 250 (prescaler 1:4) per ms"},
+    {"addr": "0x00B", "name": "h_bar", "role": "mode_handler", "params": "step (0x08)", "returns": "W = LED pattern (via goto show)", "notes": "mode 0; reached only via movwf PCL at 0x10C; calls bar_table, goto show (0x10D)"},
+    {"addr": "0x00E", "name": "h_scan", "role": "mode_handler", "params": "step (0x08)", "returns": "W = LED pattern (via goto show)", "notes": "mode 1; calls scan_table, goto show"},
+    {"addr": "0x011", "name": "h_blink", "role": "mode_handler", "params": "step bit0", "returns": "W = 0x00 or 0x37 (via goto show)", "notes": "mode 2; all LEDs on every other frame"},
+    {"addr": "0x015", "name": "h_random", "role": "mode_handler", "params": "lfsr (0x0A)", "returns": "W = lfsr & 0x37 (via goto show)", "notes": "mode 3; 8-bit Galois LFSR right shift with taps 0xB8"},
+    {"addr": "0x0E6", "name": "mode_vector", "role": "table", "params": "W = mode (andlw 0x03)", "returns": "W = low byte of handler address (0x0B,0x0E,0x11,0x15)", "notes": "jump-vector table consumed by movwf PCL at 0x10C"},
+    {"addr": "0x0EC", "name": "bar_table", "role": "table", "params": "W = step (andlw 0x07)", "returns": "W = LED pattern", "notes": "bar graph fill then empty"},
+    {"addr": "0x0F6", "name": "scan_table", "role": "table", "params": "W = step (andlw 0x07)", "returns": "W = LED pattern", "notes": "single LED sweeping back and forth; last entry at 0x0FF"},
+    {"addr": "0x100", "name": "init", "role": "init", "params": "", "returns": "", "notes": "clrf GPIO, OPTION=0x81, TRIS=0x08, clear mode/step/flags, lfsr=0x5A; falls into main_loop"},
+    {"addr": "0x10A", "name": "main_loop", "role": "main", "params": "", "returns": "", "notes": "movf mode,W; call mode_vector; movwf PCL (computed jump to handler)"},
+    {"addr": "0x10D", "name": "show", "role": "main", "params": "W = LED pattern", "returns": "", "notes": "common tail reached by goto from all handlers: out=W, GPIO=W, step++, delay 120 ms, button edge detect (mode++, step=0), goto main_loop"}
+  ],
+  "tables": [
+    {"addr": "0x0E8", "kind": "retlw", "entries": 4, "notes": "code-pointer table (low bytes of h_bar 0x00B, h_scan 0x00E, h_blink 0x011, h_random 0x015); indexed via addwf PCL,F at 0x0E7 after andlw 0x03; result used by movwf PCL at 0x10C"},
+    {"addr": "0x0EE", "kind": "retlw", "entries": 8, "notes": "bar graph patterns 0x01,0x03,0x07,0x17,0x37,0x36,0x34,0x30; indexed via addwf PCL,F at 0x0ED after andlw 0x07"},
+    {"addr": "0x0F8", "kind": "retlw", "entries": 8, "notes": "scanner patterns 0x01,0x02,0x04,0x10,0x20,0x10,0x04,0x02; indexed via addwf PCL,F at 0x0F7 after andlw 0x07; last entry is 0x0FF"}
+  ],
+  "variables": [
+    {"addr": "0x07", "name": "mode", "role": "state: effect number (masked to 0..3 by mode_vector)"},
+    {"addr": "0x08", "name": "step", "role": "frame counter / table index"},
+    {"addr": "0x09", "name": "out", "role": "shadow of LED port (written, never read)"},
+    {"addr": "0x0A", "name": "lfsr", "role": "pseudo-random generator state"},
+    {"addr": "0x0B", "name": "flags", "role": "flags (bit0 = button held last frame)"},
+    {"addr": "0x0C", "name": "dms", "role": "delay counter (ms)"}
+  ],
+  "io_setup": [
+    {"addr": "0x102", "instr": "option", "value": "0x81", "meaning": "wake-up disabled, weak pull-ups ON (GP3), T0CS=0 internal clock (GP2 output), prescaler to TMR0 at 1:4 (TMR0 ticks every 4 us)"},
+    {"addr": "0x104", "instr": "tris", "value": "0x08", "meaning": "GP3 input (button); GP0,GP1,GP2,GP4,GP5 outputs (LEDs)"}
+  ],
+  "timing": [
+    {"call_site_or_routine": "0x002", "cycles": 1008, "exact": false, "notes": "per millisecond of delay_ms: 250 TMR0 counts at 1:4 = 1000 cycles plus TMR0-write inhibit and polling slop; simulated call delay_ms(120) = 120964 cycles including CALL"},
+    {"call_site_or_routine": "0x10A", "cycles": 120994, "exact": false, "notes": "one frame (main_loop pass, mode 0, button idle) measured in simulation ~120994 cycles (~121 ms, ~8.3 frames/s)"}
+  ],
+  "behaviors": [
+    "plays LED animations on 5 LEDs (GP0,GP1,GP2,GP4,GP5) at ~8 frames per second",
+    "MODE button on GP3 (active low) advances through 4 effects on the press edge only",
+    "mode 0: bar graph fill/empty; mode 1: back-and-forth scanner; mode 2: all LEDs blink; mode 3: pseudo-random sparkle from an 8-bit LFSR",
+    "mode dispatch uses a table of handler addresses and movwf PCL (indirect jump)",
+    "main program code is located in the upper half 0x100+ while subroutines/tables/jump targets are in 0x000-0x0FF",
+    "delay uses TMR0 with a 1:4 prescaler (250 counts = 1 ms)"
+  ],
+  "edge_cases": [
+    "goto init at 0x001 targets 0x100 (needs the 9th GOTO address bit)",
+    "movwf PCL at 0x10C executes in the upper half but jumps to 0x000-0x0FF because writing PCL clears PC bit 8; targets are the RETLW literals 0x0B,0x0E,0x11,0x15 in mode_vector",
+    "the four handlers at 0x00B,0x00E,0x011,0x015 have no direct GOTO/CALL references; they are reachable only through the code-pointer table",
+    "0x10D (show) directly follows movwf PCL but is NOT a fall-through successor; it is reached by goto from the handlers",
+    "tables are packed so the last RETLW is at 0x0FF; the gap 0x01D-0x0E5 is unprogrammed (0xFFF = xorlw 0xFF if naively disassembled)",
+    "CALLs from the upper half (0x10B, 0x111) to the lower half are legal; all CALL targets are < 0x100",
+    "subwf TMR0,W in delay_ms is a compare, TMR0 is not modified there",
+    "the gap 0x11C-0x1FE is unprogrammed; 0x1FF holds the factory movlw 0x8C"
+  ]
+}

@@ -1,0 +1,39 @@
+# Private firmware, derived reports, local tests and archived work.
+/local/
+/tests/fixtures/
+/*.hex
+/*.bin
+/*.asm
+/firmware.report.txt
+
+# Python environments and generated packaging files.
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+/build/
+/dist/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Assembler/disassembler output. Keep curated examples under examples/.
+*.cod
+*.lst
+*.err
+*.map
+*.log
+/tests/corpus/*.hex
+
+# Editor, operating-system and local configuration files.
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.env
+.env.*
+!.env.example

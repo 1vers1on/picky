@@ -1,0 +1,57 @@
+{
+  "description": "LED effects board: a 74HC595 shift register drives 8 LEDs and a 74HC165 reads 8 DIP switches, both on one bit-banged SPI bus (GP0 = SCK, GP1 = MOSI, GP3 = MISO from the 165, GP2 = shared latch line: low = 165 parallel load, rising edge = 595 output latch). Each frame the firmware pulses the latch, then does a full-duplex 8-bit transfer (RLF moves the outgoing MSB into carry and frees bit 0 for the incoming bit) that sends the new LED pattern and receives the switch byte. Switch bit 0 selects the effect: 0 = Knight-Rider scanner (single lit LED bouncing between bit 0 and bit 7), 1 = random sparkle from a 16-bit Galois LFSR (mask 0xB400, seed 0xACE1, output = swap(lo) XOR hi). Switch bits 7..4 set the frame time to (value + 1) x 10 ms.",
+  "clock_hz": 4000000,
+  "functions": [
+    {"addr": "0x000", "name": "reset", "role": "init", "params": "W = OSCCAL", "returns": "", "notes": "movwf OSCCAL; goto main (0x026)"},
+    {"addr": "0x002", "name": "spi_xfer", "role": "spi_transfer", "params": "W = byte to send (MSB first)", "returns": "spi_dat (0x07) = byte received (MSB first); W = 0", "notes": "per bit: rlf spi_dat -> C, MOSI = C, bit0 = MISO, SCK pulse high then low; 8 iterations"},
+    {"addr": "0x011", "name": "latch_pulse", "role": "io", "params": "none", "returns": "W = 0", "notes": "GP2 low for 2 cycles then high: 165 loads switches, 595 updates its outputs"},
+    {"addr": "0x015", "name": "lfsr16", "role": "prng", "params": "rnd_hi:rnd_lo", "returns": "rnd_hi:rnd_lo advanced one step; W = 0", "notes": "Galois LFSR: right shift, if bit shifted out = 1 then rnd_hi ^= 0xB4 (x^16+x^14+x^13+x^11+1, period 65535); two RETLW exits"},
+    {"addr": "0x01D", "name": "delay_ms", "role": "delay", "params": "W = milliseconds", "returns": "W = 0", "notes": "1000 cycles per ms"},
+    {"addr": "0x026", "name": "main", "role": "main", "params": "", "returns": "never", "notes": "init (seed LFSR, pattern = 1), then frame loop at 0x033"}
+  ],
+  "tables": [],
+  "variables": [
+    {"addr": "0x07", "name": "spi_dat", "role": "SPI shift register (outgoing byte in, received byte out)"},
+    {"addr": "0x08", "name": "spi_cnt", "role": "SPI bit counter"},
+    {"addr": "0x09", "name": "pattern", "role": "LED pattern (display state) sent to the 74HC595"},
+    {"addr": "0x0A", "name": "switches", "role": "DIP switch byte read from the 74HC165 (bit0 = mode, bits 7..4 = speed)"},
+    {"addr": "0x0B", "name": "speed", "role": "frame delay counter in 10 ms units"},
+    {"addr": "0x0C", "name": "flags", "role": "flags: bit0 = scanner direction (1 = moving right), bit1 = random mode was active"},
+    {"addr": "0x0D", "name": "rnd_lo", "role": "LFSR state low byte (PRNG)"},
+    {"addr": "0x0E", "name": "rnd_hi", "role": "LFSR state high byte (PRNG)"},
+    {"addr": "0x0F", "name": "ms_cnt", "role": "delay_ms outer counter"},
+    {"addr": "0x10", "name": "ms_inner", "role": "delay_ms inner counter"}
+  ],
+  "io_setup": [
+    {"addr": "0x027", "instr": "option", "value": "0xDF", "meaning": "T0CS=0 so GP2 can drive the latch line; pull-ups and wake-up off; prescaler to WDT"},
+    {"addr": "0x02B", "instr": "tris", "value": "0xF8", "meaning": "GP0 (SCK), GP1 (MOSI), GP2 (LATCH) outputs; GP3 (MISO) input; GPIO preset to 0x04 (latch idle high) at 0x029"}
+  ],
+  "timing": [
+    {"call_site_or_routine": "0x035", "cycles": 102, "exact": true, "notes": "call spi_xfer incl. CALL/RETLW: 12 cycles per bit (11 for the last), data independent; SCK high pulse 1 cycle"},
+    {"call_site_or_routine": "0x033", "cycles": 7, "exact": true, "notes": "call latch_pulse incl. CALL/RETLW; latch low for 2 cycles"},
+    {"call_site_or_routine": "0x056", "cycles": 8, "exact": false, "notes": "call lfsr16 incl. CALL/RETLW: 8 cycles when no feedback, 11 when the 0xB4 mask is applied"},
+    {"call_site_or_routine": "0x03D", "cycles": 10004, "exact": true, "notes": "call delay_ms(10) incl. CALL/RETLW"},
+    {"call_site_or_routine": "0x033", "cycles": 10136, "exact": false, "notes": "frame period with speed nibble 0 in scanner mode (~10.1 ms); in scanner mode (speed+1)*10008 + 128 cycles, e.g. 60176 for speed 5; random mode adds a few cycles (10140..10143 for speed 0)"}
+  ],
+  "behaviors": [
+    "bit-banged SPI master, MSB first, clock on GP0, data out on GP1, data in on GP3",
+    "full-duplex transfer: shifts out the LED byte to a 74HC595 while shifting in a byte from a 74HC165",
+    "one shared latch pin (GP2): low pulse loads the 165 parallel inputs, rising edge latches the 595 outputs",
+    "reads 8 DIP switches every frame; bit 0 selects the effect, the high nibble sets the speed",
+    "frame time = (switches[7:4] + 1) x 10 ms (10..160 ms), extracted with SWAPF + ANDLW 0x0F",
+    "Knight-Rider / Larson scanner: one LED moves left with RLF until bit 7, then right with RRF until bit 0",
+    "random sparkle mode using a 16-bit Galois LFSR pseudo-random generator (taps 0xB400, seed 0xACE1)",
+    "switching from random back to scanner mode restarts the scanner at LED 0",
+    "the displayed LEDs lag the computed pattern by one frame (latch happens before the next transfer)"
+  ],
+  "edge_cases": [
+    "GP3 (input-only) used as SPI MISO with MCLR disabled",
+    "RLF used as a combined shifter: outgoing bit leaves through carry while the vacated bit 0 receives MISO (bcf/btfsc/bsf on spi_dat,0)",
+    "lfsr16 has two exit points (RETLW at 0x019 and 0x01C) with an early return when the shifted-out bit is 0",
+    "'bcf STATUS,C' before RLF/RRF so that a zero is shifted in (logical shift)",
+    "SWAPF + XORWF used to mix the two LFSR bytes into the LED pattern",
+    "spi_xfer returns its result in RAM (spi_dat); W = 0 after RETLW",
+    "only one stack level used; all routines are leaves",
+    "factory OSCCAL 'movlw 0x8A' at 0x1FF (chip read-out style image)"
+  ]
+}

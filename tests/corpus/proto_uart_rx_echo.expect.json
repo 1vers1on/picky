@@ -1,0 +1,54 @@
+{
+  "description": "Software UART receiver with echo, 9600 baud 8N1, internal 4 MHz RC with MCLR disabled so GP3 can be the RX input. Prints '>' at power-up, then loops: waits for a start bit on GP3 (3-cycle polling loop), re-checks the line in the middle of the start bit (glitch rejection), samples the 8 data bits at the centre of each 104-cycle bit cell (LSB first, assembled with RRF through carry) and verifies the stop bit (framing error flag). Each good byte toggles the activity LED on GP1; '1' turns the GP2 LED on and '0' turns it off; lower-case letters are converted to upper case (range check with SUBWF/carry, then BCF bit 5) and echoed on GP0 via a cycle-exact bit-banged transmitter; CR is echoed as CR LF. A framing error sends '?' and waits for the line to return to idle.",
+  "clock_hz": 4000000,
+  "functions": [
+    {"addr": "0x000", "name": "reset", "role": "init", "params": "W = OSCCAL", "returns": "", "notes": "movwf OSCCAL; goto main (0x039)"},
+    {"addr": "0x002", "name": "delay_w", "role": "delay", "params": "W = N (0 = 256)", "returns": "W = 0", "notes": "3*N+4 cycles incl. CALL/RETLW (3*N+5 counting the caller's movlw); uses dly_cnt (0x0A)"},
+    {"addr": "0x006", "name": "uart_getc", "role": "uart_rx", "params": "none (blocks until a byte arrives on GP3)", "returns": "rx_byte (0x08) = received byte; flags.0 (FERR) = 1 if stop bit was low; W = 0", "notes": "start-bit poll at 0x006, mid-start re-check at 0x00A (goto back to 0x006 if high = glitch), data sample at 0x013 every 104 cycles, stop-bit check at 0x01B; calls delay_w (stack depth 2)"},
+    {"addr": "0x01E", "name": "uart_putc", "role": "uart_tx", "params": "W = byte to send", "returns": "W = 0", "notes": "9600 8N1 on GP0, LSB first, exactly 104 cycles per bit; calls delay_w"},
+    {"addr": "0x039", "name": "main", "role": "main", "params": "", "returns": "never", "notes": "init, prompt '>', then rx_loop (0x042): receive, command handling, upper-casing, echo"},
+    {"addr": "0x060", "name": "frame_error", "role": "error handler", "params": "", "returns": "", "notes": "sends '?', waits at 0x062 until GP3 is high again, back to rx_loop"}
+  ],
+  "tables": [],
+  "variables": [
+    {"addr": "0x07", "name": "tx_byte", "role": "UART transmit shift register"},
+    {"addr": "0x08", "name": "rx_byte", "role": "UART receive buffer / received character"},
+    {"addr": "0x09", "name": "bit_cnt", "role": "bit counter shared by receiver and transmitter"},
+    {"addr": "0x0A", "name": "dly_cnt", "role": "delay_w loop counter"},
+    {"addr": "0x0B", "name": "flags", "role": "flags: bit0 = framing error"}
+  ],
+  "io_setup": [
+    {"addr": "0x03A", "instr": "option", "value": "0xDF", "meaning": "wake-up off, pull-ups off, T0CS=0 (GP2 usable as output), T0SE=1, PSA=1 (prescaler to WDT), PS=111"},
+    {"addr": "0x03E", "instr": "tris", "value": "0xF8", "meaning": "GP0 (TX), GP1 (activity LED), GP2 (command LED) outputs; GP3 (RX), GP4, GP5 inputs; GPIO preset to 0x01 at 0x03C so TX idles high"}
+  ],
+  "timing": [
+    {"call_site_or_routine": "0x00F", "cycles": 104, "exact": true, "notes": "receive bit loop rx_bit period: data samples (btfsc GPIO,3 at 0x013) are exactly 104 cycles apart"},
+    {"call_site_or_routine": "0x00A", "cycles": 52, "exact": true, "notes": "start-bit re-check happens 52 cycles (half a bit) after the polling btfsc at 0x006 saw the line low; data bit n is sampled at +52+104*(n+1), stop bit at +988 (polling adds 0..2 cycles of edge uncertainty)"},
+    {"call_site_or_routine": "0x042", "cycles": 993, "exact": false, "notes": "call uart_getc returns ~992-994 cycles after the start-bit falling edge (about 9.5 bit times, i.e. in the middle of the stop bit); total call time depends on when the byte arrives"},
+    {"call_site_or_routine": "0x041", "cycles": 1042, "exact": true, "notes": "call uart_putc including CALL and RETLW (data independent)"},
+    {"call_site_or_routine": "0x009", "cycles": 49, "exact": true, "notes": "call delay_w with W=15 incl. CALL/RETLW (50 with movlw at 0x008)"},
+    {"call_site_or_routine": "0x010", "cycles": 94, "exact": true, "notes": "call delay_w with W=30 incl. CALL/RETLW (95 with movlw)"}
+  ],
+  "behaviors": [
+    "software UART receive on GP3 at 9600 baud 8N1, sampling each bit in the middle of the bit cell",
+    "waits for a start bit (GP3 low) in a tight polling loop; rejects glitches by re-checking the start bit at mid-bit",
+    "checks the stop bit and reports a framing error, answering it with '?' and waiting for the line to go idle",
+    "echoes every received byte on GP0 (software UART transmit, 9600 8N1)",
+    "converts lower-case 'a'..'z' to upper case before echoing (compare with SUBWF and carry, clear bit 5)",
+    "a received carriage return (0x0D) is followed by an extra line feed (0x0A)",
+    "toggles the GP1 LED on every correctly received byte (xorwf GPIO,F)",
+    "character '1' switches the GP2 LED on, '0' switches it off",
+    "prints a '>' prompt once at start-up",
+    "half duplex: bytes arriving while the echo is being transmitted are lost"
+  ],
+  "edge_cases": [
+    "GP3 is used as a data input, which only works because the config disables MCLR (_MCLRE_OFF)",
+    "data bit assembled with 'bcf STATUS,C / btfsc GPIO,3 / bsf STATUS,C / rrf rx_byte,F' -- carry used as a 1-bit temporary",
+    "'goto $+1' at 0x00E, 0x011, 0x02F, 0x033, 0x034 are 2-cycle timing NOPs",
+    "the glitch check at 0x00A/0x00B jumps backwards into the start-bit wait loop (two entries into the same loop)",
+    "uart_getc returns its result in RAM (rx_byte) and status in a flag bit; W is just 0 from RETLW",
+    "upper-case test is 'c - 'a' >= 0' and 'c - ('z'+1) < 0' using SUBWF with destination W (registers not modified)",
+    "two different routines (uart_getc, uart_putc) share bit_cnt (0x09)",
+    "no movlw OSCCAL value at 0x1FF in this image (not a chip dump)"
+  ]
+}

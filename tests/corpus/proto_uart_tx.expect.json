@@ -1,0 +1,57 @@
+{
+  "description": "Bit-banged UART transmitter, 9600 baud 8N1 on GP0, internal 4 MHz RC. After a 100 ms idle period it repeatedly sends the NUL-terminated string \"Hello, PIC!\\r\\n\", read one character at a time from a RETLW table (computed goto via addwf PCL,F), followed by a ~1 s pause (4 x delay_ms(250)). uart_putc is fully cycle counted: start, data and stop edges are exactly 104 cycles apart (9615 baud, +0.16 %), independent of the data value (the 0 and 1 paths are balanced with NOP/'goto $+1'/'goto next'). Data is shifted out LSB first with RRF through carry.",
+  "clock_hz": 4000000,
+  "functions": [
+    {"addr": "0x000", "name": "reset_vec", "role": "init", "params": "W = OSCCAL value from the MOVLW at 0x1FF", "returns": "", "notes": "movwf OSCCAL; goto main (0x039)"},
+    {"addr": "0x002", "name": "get_msg_char", "role": "table", "params": "W = character index 0..13", "returns": "W = ASCII character, 0 = end of string", "notes": "addwf PCL,F + 14 RETLWs (dt directive)"},
+    {"addr": "0x011", "name": "delay_w", "role": "delay", "params": "W = loop count N (0 = 256)", "returns": "W = 0", "notes": "3-cycle decfsz/goto loop; 3*N+4 cycles including CALL, 3*N+5 counting the caller's movlw; uses dly_cnt (0x09)"},
+    {"addr": "0x015", "name": "uart_putc", "role": "uart_tx", "params": "W = byte to transmit", "returns": "W = 0", "notes": "9600 8N1 on GP0, LSB first, 104 cycles/bit; start bit bcf at 0x018, data edges at 0x020 (0) / 0x022 (1), stop bit bsf at 0x02C; calls delay_w (stack depth 2)"},
+    {"addr": "0x030", "name": "delay_ms", "role": "delay", "params": "W = milliseconds (0 = 256)", "returns": "W = 0", "notes": "1000 cycles per ms (249 x 4-cycle nop/decfsz/goto inner loop + 5 overhead); uses ms_cnt (0x0B), ms_inner (0x0C)"},
+    {"addr": "0x039", "name": "main", "role": "main", "params": "", "returns": "never", "notes": "option/tris setup, 100 ms settle, then send_msg loop (0x040) forever"}
+  ],
+  "tables": [
+    {"addr": "0x003", "kind": "retlw", "entries": 14, "notes": "string \"Hello, PIC!\" + 0x0D 0x0A + 0x00 terminator at 0x003..0x010; indexed by W via addwf PCL,F at 0x002; caller tests the terminator with iorlw 0 at 0x043"}
+  ],
+  "variables": [
+    {"addr": "0x07", "name": "tx_byte", "role": "UART shift register (destroyed by RRF)"},
+    {"addr": "0x08", "name": "bit_cnt", "role": "data bit counter (8..1)"},
+    {"addr": "0x09", "name": "dly_cnt", "role": "delay_w loop counter"},
+    {"addr": "0x0A", "name": "msg_idx", "role": "string index / pointer into message table"},
+    {"addr": "0x0B", "name": "ms_cnt", "role": "delay_ms outer counter (milliseconds)"},
+    {"addr": "0x0C", "name": "ms_inner", "role": "delay_ms inner counter"},
+    {"addr": "0x0D", "name": "rep_cnt", "role": "pause loop counter (4 x 250 ms)"}
+  ],
+  "io_setup": [
+    {"addr": "0x03A", "instr": "option", "value": "0xDF", "meaning": "/GPWU=1 wake-up off, /GPPU=1 pull-ups off, T0CS=0 (internal clock, GP2 usable as I/O), T0SE=1, PSA=1 prescaler to WDT, PS=111"},
+    {"addr": "0x03D", "instr": "tris", "value": "0xFE", "meaning": "GP0 output (TX), all other pins inputs; GP0 latch set high (bsf at 0x03B) before the driver is enabled so the line idles high"}
+  ],
+  "timing": [
+    {"call_site_or_routine": "0x015", "cycles": 104, "exact": true, "notes": "bit period of uart_putc: every TX edge is 104 cycles after the previous one (start bcf 0x018 -> first data edge -> ... -> stop bsf 0x02C = 936 cycles); 9615 baud"},
+    {"call_site_or_routine": "0x046", "cycles": 1042, "exact": true, "notes": "call uart_putc including CALL and RETLW, independent of data value"},
+    {"call_site_or_routine": "0x01A", "cycles": 97, "exact": true, "notes": "call delay_w with W=31 including CALL/RETLW (98 counting movlw at 0x019); general 3*N+4"},
+    {"call_site_or_routine": "0x025", "cycles": 91, "exact": true, "notes": "call delay_w with W=29 including CALL/RETLW (92 with movlw)"},
+    {"call_site_or_routine": "0x04C", "cycles": 250004, "exact": true, "notes": "call delay_ms with W=250 including CALL/RETLW (250005 with the movlw at 0x04B); general 1000*N+4"},
+    {"call_site_or_routine": "0x03F", "cycles": 100004, "exact": true, "notes": "power-up delay_ms(100) including CALL"},
+    {"call_site_or_routine": "0x042", "cycles": 6, "exact": true, "notes": "call get_msg_char: CALL 2 + addwf PCL 2 + RETLW 2"},
+    {"call_site_or_routine": "0x041", "cycles": 1055, "exact": true, "notes": "next_char loop iteration = character-to-character start-bit spacing (936 cycles of start+data, then stop+idle 119 cycles)"},
+    {"call_site_or_routine": "0x040", "cycles": 1013762, "exact": true, "notes": "send_msg period: one 13-character message plus the 4 x 250 ms pause (~1.014 s)"}
+  ],
+  "behaviors": [
+    "bit-banged UART transmit on GP0 at 9600 baud, 8 data bits, no parity, 1 stop bit, LSB first",
+    "GP0 is driven high (idle/mark) before being made an output",
+    "sends the string \"Hello, PIC!\\r\\n\" (13 characters) from a RETLW lookup table, terminated by a 0 entry",
+    "waits 100 ms after reset before the first transmission",
+    "repeats the message about once per second (1 s pause after each message, period ~1.014 s)",
+    "bit timing is cycle-exact and data independent (balanced branches)",
+    "string loop: index -> call table -> iorlw 0 / btfsc Z end test -> call uart_putc -> incf index"
+  ],
+  "edge_cases": [
+    "factory OSCCAL 'movlw 0x6C' at 0x1FF is the real reset vector; execution wraps to 0x000 where movwf OSCCAL stores it",
+    "0x003-0x010 are RETLW data (ASCII string) not code to be followed linearly; 0x010 'retlw 0' is the terminator",
+    "'goto $+1' at 0x026, 0x02A, 0x02B are 2-cycle NOPs, and 'goto tx_next' at 0x023 jumps to the very next address (0x024) purely for timing",
+    "W returned by get_msg_char survives 'iorlw 0' (IORLW only sets Z) and is passed straight to uart_putc",
+    "stack depth 2 reached: main -> uart_putc -> delay_w",
+    "uart_putc returns 101 cycles after the stop-bit edge (less than one full bit); the caller's loop overhead (18 cycles) stretches stop+idle to 119 cycles before the next start bit",
+    "large gap between 0x050 and 0x1FE is unprogrammed"
+  ]
+}

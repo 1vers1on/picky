@@ -1,0 +1,62 @@
+{
+  "description": "Watchdog-supervised four-LED chaser. The watchdog is enabled in the config word; the reset code tests STATUS /TO before any CLRWDT to tell a watchdog time-out from power-on, clearing the RAM counter wdt_count on power-on and incrementing it (retained RAM) after a time-out. Setup executes CLRWDT, moves the prescaler to TMR0 (nominal 18 ms watchdog), makes GP3 the only input and flashes all LEDs for 200 ms if any watchdog reset has occurred. The main loop shows an 8-entry pattern table (generated with a WHILE loop and #v() row labels), waits 100 ms in a delay that executes CLRWDT every 5 cycles, increments a 16-bit step counter with ADDCF, and reverses the chase direction with NEGF while the GP3 button is held (the release wait also executes CLRWDT).",
+  "clock_hz": 4000000,
+  "functions": [
+    {
+      "addr": "0x000",
+      "name": "reset",
+      "role": "init",
+      "params": "W = OSCCAL; STATUS /TO",
+      "returns": "",
+      "notes": "movwf OSCCAL; btfss STATUS,NOT_TO -> after_watchdog (0x005, incf wdt_count) else clrf wdt_count; both continue at setup (0x01A)"
+    },
+    {
+      "addr": "0x007",
+      "name": "pattern",
+      "role": "lookup table",
+      "params": "W = index 0..7",
+      "returns": "W = LED bits",
+      "notes": "addwf PCL,F then RETLW rows pat0..pat7 at 0x008-0x00F: 0x01, 0x02, 0x04, 0x10, 0x05, 0x12, 0x05, 0x12"
+    },
+    {
+      "addr": "0x010",
+      "name": "delay_ms",
+      "role": "delay",
+      "params": "W = milliseconds (0 = 256)",
+      "returns": "W = 0",
+      "notes": "inner loop clrwdt/nop/decfsz/goto x199; 999*W + 2 cycles without CALL"
+    }
+  ],
+  "tables": [
+    {"dispatch": "0x007", "kind": "retlw", "entries": 8, "notes": "index masked to 0..7 by andwf with STEPS-1 in the main loop"}
+  ],
+  "variables": [
+    {"addr": "0x07", "name": "index", "role": "pattern index 0..7"},
+    {"addr": "0x08", "name": "step", "role": "+1 or -1 (0xFF), negated by the button"},
+    {"addr": "0x09", "name": "wdt_count", "role": "watchdog resets since power-on; intentionally retained across watchdog resets"},
+    {"addr": "0x0A", "name": "d_outer", "role": "delay counter (milliseconds)"},
+    {"addr": "0x0B", "name": "d_inner", "role": "delay counter (inner)"},
+    {"addr": "0x0C", "name": "ticks_lo", "role": "16-bit step counter, low byte"},
+    {"addr": "0x0D", "name": "ticks_hi", "role": "16-bit step counter, high byte"}
+  ],
+  "io_setup": [
+    {"addr": "0x01C", "instr": "option", "value": "0x87", "meaning": "/GPWU=1 (no wake-on-change), /GPPU=0 (pull-ups on), T0CS=0, PSA=0 (prescaler to TMR0, watchdog 18 ms nominal), PS=111"},
+    {"addr": "0x01F", "instr": "tris", "value": "0x08", "meaning": "GP3 input (button), GP0/GP1/GP2/GP4/GP5 outputs"}
+  ],
+  "timing": [
+    {"call_site_or_routine": "0x010", "cycles": 1001, "exact": true, "notes": "delay_ms(W=1) without CALL; formula 999*W + 2 (W=100 -> 99902)"}
+  ],
+  "behaviors": [
+    "watchdog enabled in config (0xFEE)",
+    "reset cause decoded from /TO before the first CLRWDT",
+    "wdt_count cleared on power-on, incremented after a watchdog reset",
+    "all LEDs flash 200 ms after any watchdog reset",
+    "chase pattern advances every 100 ms; button on GP3 reverses direction"
+  ],
+  "edge_cases": [
+    "wdt_count is read before any write on the watchdog-reset path by design (RAM is retained across a watchdog reset)",
+    "pattern rows are generated with WHILE/#v(); an IF/ERROR check ties the table size to STEPS",
+    "LCALL emits a plain CALL on this single-page device",
+    "NEGF step,F expands to COMF step,F / INCF step,F"
+  ]
+}

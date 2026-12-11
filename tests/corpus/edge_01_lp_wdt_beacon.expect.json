@@ -1,0 +1,191 @@
+{
+  "description": "Ultra-low-power WDT beacon on a 32.768 kHz LP crystal. The chip sleeps; every WDT timeout (~2.3 s, prescaler 1:128) resets it, the reset code decodes STATUS (GPWUF, /TO, /PD) to find the wake cause and then: power-on -> clear RAM, enable beacon, both LEDs on ~283 ms; WDT wake from sleep -> flash GP0 ~50 ms (every 8th wake also flash GP2 as heartbeat); pin-change wake (button on GP1) -> toggle beacon enable, wait for release, 30 ms debounce; WDT timeout while awake -> set crash flag and blink GP2 three times. RAM (wake counter, flags) survives the WDT/pin-change resets. Always ends by reading GPIO (arms wake-on-change) and executing SLEEP.",
+  "clock_hz": 32768,
+  "config": {
+    "word": "0xFFC",
+    "fosc": "LP",
+    "wdt": true,
+    "cp": false,
+    "mclre": true,
+    "idlocs": [
+      "0x0",
+      "0x1",
+      "0x0",
+      "0x8"
+    ]
+  },
+  "functions": [
+    {
+      "addr": "0x000",
+      "name": "reset_dispatch",
+      "role": "init",
+      "params": "W = OSCCAL value from 0x1FF (not in this image)",
+      "returns": "never returns",
+      "notes": "MOVWF OSCCAL, OPTION=0x0F, TRIS=0x3A, then 3-way branch on STATUS.GPWUF / /TO / /PD; falls through into wdt_crash at 0x00B when /TO=0,/PD=1"
+    },
+    {
+      "addr": "0x00B",
+      "name": "wdt_crash",
+      "role": "error-handler",
+      "params": "",
+      "returns": "jumps to go_sleep",
+      "notes": "reached only by fall-through from 0x00A; sets flags.1 and blinks GP2 3x (127-cycle on, 772-cycle off)"
+    },
+    {
+      "addr": "0x017",
+      "name": "cold_start",
+      "role": "init",
+      "params": "",
+      "returns": "jumps to go_sleep",
+      "notes": "power-on/MCLR path: clears wake_cnt/flags, sets enable bit, both LEDs on for 3 x 772 cycles relying on W=0 left by RETLW 0"
+    },
+    {
+      "addr": "0x023",
+      "name": "beacon_tick",
+      "role": "main",
+      "params": "",
+      "returns": "jumps to go_sleep",
+      "notes": "periodic WDT-wake handler: if enabled, wake_cnt++, flash GP0, every 8th wake flash GP2"
+    },
+    {
+      "addr": "0x030",
+      "name": "button_wake",
+      "role": "handler",
+      "params": "",
+      "returns": "falls through into go_sleep",
+      "notes": "toggles flags.0, GP0 on while button held (CLRWDT loop), 30 ms debounce"
+    },
+    {
+      "addr": "0x039",
+      "name": "go_sleep",
+      "role": "sleep",
+      "params": "",
+      "returns": "never (SLEEP; wake = device reset)",
+      "notes": "MOVF GPIO,W then SLEEP"
+    },
+    {
+      "addr": "0x03B",
+      "name": "flash_a",
+      "role": "led",
+      "params": "none",
+      "returns": "W = 0",
+      "notes": "GP0 on, delay(135), GP0 off; calls delay (stack depth 2 from beacon_tick)"
+    },
+    {
+      "addr": "0x040",
+      "name": "delay",
+      "role": "delay",
+      "params": "W = loop count (0 = 256)",
+      "returns": "W = 0",
+      "notes": "3 cycles per loop; 3*W+4 cycles incl. CALL+RETLW"
+    }
+  ],
+  "tables": [],
+  "variables": [
+    {
+      "addr": "0x07",
+      "name": "wake_cnt",
+      "role": "counter of WDT wake-ups (persists across resets)"
+    },
+    {
+      "addr": "0x08",
+      "name": "flags",
+      "role": "flags: bit0 beacon enabled, bit1 crash logged"
+    },
+    {
+      "addr": "0x09",
+      "name": "dly",
+      "role": "delay counter"
+    },
+    {
+      "addr": "0x0A",
+      "name": "blinks",
+      "role": "blink counter (crash indication)"
+    }
+  ],
+  "io_setup": [
+    {
+      "addr": "0x002",
+      "instr": "option",
+      "value": "0x0F",
+      "meaning": "/GPWU=0 wake-on-pin-change enabled, /GPPU=0 weak pull-ups on, T0CS=0 (GP2 is I/O), PSA=1 prescaler to WDT, PS=1:128 (WDT ~2.3 s nominal)"
+    },
+    {
+      "addr": "0x004",
+      "instr": "tris",
+      "value": "0x3A",
+      "meaning": "GP0, GP2 outputs; GP1 input (button); GP3=/MCLR, GP4/GP5=crystal"
+    }
+  ],
+  "timing": [
+    {
+      "call_site_or_routine": "0x040",
+      "cycles": 772,
+      "exact": true,
+      "notes": "delay routine with W=0 (256 loops), incl. CALL and RETLW; general formula 3*W+4 cycles incl. CALL+RETLW (W=0 counts as 256)"
+    },
+    {
+      "call_site_or_routine": "0x013",
+      "cycles": 772,
+      "exact": true,
+      "notes": "CALL delay with W=0, incl. CALL+RETLW (94.2 ms at 122.07 us/cycle)"
+    },
+    {
+      "call_site_or_routine": "0x010",
+      "cycles": 127,
+      "exact": true,
+      "notes": "CALL delay with W=41 incl. CALL+RETLW (15.5 ms)"
+    },
+    {
+      "call_site_or_routine": "0x02D",
+      "cycles": 409,
+      "exact": true,
+      "notes": "CALL delay with W=135 incl. CALL+RETLW (49.9 ms)"
+    },
+    {
+      "call_site_or_routine": "0x037",
+      "cycles": 250,
+      "exact": true,
+      "notes": "CALL delay with W=82 incl. CALL+RETLW (30.5 ms)"
+    },
+    {
+      "call_site_or_routine": "0x03B",
+      "cycles": 416,
+      "exact": true,
+      "notes": "flash_a incl. CALL+RETLW (50.8 ms); GP0 high for ~410 cycles"
+    },
+    {
+      "call_site_or_routine": "0x01E",
+      "cycles": 2316,
+      "exact": true,
+      "notes": "three consecutive CALL delay at 0x01E/0x01F/0x020, each 772 incl. CALL+RETLW, W=0 each time; LEDs on from 0x01C to 0x021 = 2317 cycles ~ 283 ms"
+    },
+    {
+      "call_site_or_routine": "WDT",
+      "cycles": 18874,
+      "exact": false,
+      "notes": "sleep period = WDT nominal 18 ms * 128 = ~2.3 s (RC watchdog, independent of the crystal)"
+    }
+  ],
+  "behaviors": [
+    "LP oscillator, 32.768 kHz crystal: one instruction cycle = 122 us (not 1 us)",
+    "decodes reset cause from STATUS: GPWUF=1 -> button wake; /TO=1 -> power-on; /TO=0,/PD=0 -> WDT wake from SLEEP; /TO=0,/PD=1 -> WDT timeout while running",
+    "sleeps between events and wakes every ~2.3 s via the watchdog (prescaler 1:128)",
+    "flashes LED on GP0 for ~50 ms on each WDT wake-up when enabled",
+    "every 8th wake-up (~18 s) also flashes GP2 as a heartbeat",
+    "button on GP1 (weak pull-up, wake-on-change) toggles the beacon enable flag; waits for release with CLRWDT, 30 ms debounce",
+    "power-on: clears RAM counters, enables beacon, both LEDs on ~283 ms",
+    "watchdog timeout while awake is logged (flags.1) and indicated by 3 blinks on GP2",
+    "RAM state persists across WDT and pin-change resets",
+    "reads GPIO right before SLEEP to arm wake-on-change"
+  ],
+  "edge_cases": [
+    "SLEEP at 0x03A never falls through on the 12-bit core (every wake-up is a reset); 0x03B is the separate subroutine flash_a, reachable only by CALL",
+    "RETLW 0 leaves W=0, so the three back-to-back CALL delay at 0x01E-0x020 each run with W=0 = 256 loops (data flow through RETLW)",
+    "delay with W=0 iterates 256 times",
+    "MOVWF OSCCAL at 0x000 although the oscillator is LP (harmless habit); 0x1FF is not present in this image",
+    "config 0xFFC = LP, WDT on, CP off, MCLRE on; ID locations 0x200-0x203 = 0,1,0,8 (__idlocs 0x0108)",
+    "fall-through from the reset dispatch into wdt_crash (0x00A -> 0x00B) and from button_wake into go_sleep (0x038 -> 0x039)",
+    "maximum stack depth 2: beacon_tick -> flash_a -> delay"
+  ]
+}

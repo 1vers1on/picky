@@ -1,0 +1,57 @@
+{
+  "description": "NEC infrared remote-control receiver driving four toggle outputs. A TSOP-style demodulator on GP3 (active low) is decoded by timing pulses with TMR0 (internal clock, prescaler 1:64 -> 64 us per tick): TMR0 is cleared at each edge and read at the next one by polling helpers meas_low/meas_high (timeout at 250 ticks = 16 ms). A 9 ms leader burst (accepted 125..156 ticks) followed by a 4.5 ms space starts a 32-bit frame; a 2.25 ms space (< 53 ticks) is a repeat code. Data bits are LSB first, a space >= 17 ticks (1.09 ms) is a '1'; the bits are shifted with RRF INDF into a 4-byte buffer addressed through FSR (address, ~address, command, ~command). The frame is accepted if command XOR ~command = 0xFF and the address is 0x00. Keys 0x0C/0x18/0x5E/0x08 toggle GP0/GP1/GP2/GP4, key 0x16 switches all four off; GP5 flashes for ~8 ms on every accepted frame or repeat code (repeat codes do not re-toggle).",
+  "clock_hz": 4000000,
+  "functions": [
+    {"addr": "0x000", "name": "reset", "role": "init", "params": "W = OSCCAL", "returns": "", "notes": "movwf OSCCAL; goto main (0x03D)"},
+    {"addr": "0x002", "name": "meas_low", "role": "pulse_measure", "params": "none (line expected low on entry)", "returns": "ticks (0x08) = TMR0 value (64 us units) when GP3 went high; flags.0 (TOUT) = 1 if >= 250 ticks; W = 0", "notes": "clrf TMR0 then 7-cycle polling loop"},
+    {"addr": "0x00E", "name": "meas_high", "role": "pulse_measure", "params": "none (line expected high on entry)", "returns": "ticks = high time in 64 us units; flags.0 = timeout", "notes": "mirror of meas_low with btfss"},
+    {"addr": "0x01A", "name": "flash_status", "role": "led_flash", "params": "none", "returns": "W = 0", "notes": "GP5 on, clrf TMR0, wait for TMR0 bit 7 (128 ticks = 8.19 ms), GP5 off"},
+    {"addr": "0x020", "name": "do_command", "role": "dispatch", "params": "ir_cmd (0x0D)", "returns": "W = 0", "notes": "switch on command via chained XORLW (each constant XORed with the previous one): 0x0C,0x18,0x5E,0x08 -> toggle masks 0x01,0x02,0x04,0x10 (xorwf GPIO,F at 0x038); 0x16 -> andwf GPIO with 0xE8 (all off); unknown -> retlw 0 at 0x030"},
+    {"addr": "0x03D", "name": "main", "role": "main", "params": "", "returns": "never", "notes": "init then decoder loop wait_frame (0x043)"},
+    {"addr": "0x077", "name": "repeat_code", "role": "handler", "params": "", "returns": "", "notes": "flash status LED only, back to wait_frame"},
+    {"addr": "0x079", "name": "wait_release", "role": "handler", "params": "", "returns": "", "notes": "after a low-pulse timeout wait until GP3 is high again"}
+  ],
+  "tables": [],
+  "variables": [
+    {"addr": "0x07", "name": "flags", "role": "flags: bit0 = pulse measurement timeout"},
+    {"addr": "0x08", "name": "ticks", "role": "measured pulse width in TMR0 ticks (64 us)"},
+    {"addr": "0x09", "name": "bit_cnt", "role": "bit counter (8 per byte)"},
+    {"addr": "0x0A", "name": "byte_cnt", "role": "byte counter (4 bytes per frame)"},
+    {"addr": "0x0B", "name": "ir_addr", "role": "buffer[0]: NEC address byte"},
+    {"addr": "0x0C", "name": "ir_addrn", "role": "buffer[1]: inverted address (not checked)"},
+    {"addr": "0x0D", "name": "ir_cmd", "role": "buffer[2]: NEC command byte"},
+    {"addr": "0x0E", "name": "ir_cmdn", "role": "buffer[3]: inverted command (checked)"}
+  ],
+  "io_setup": [
+    {"addr": "0x03E", "instr": "option", "value": "0x85", "meaning": "/GPWU=1 wake-up off, /GPPU=0 weak pull-ups ON (GP3 input), T0CS=0 internal clock, T0SE=0, PSA=0 prescaler assigned to TMR0, PS=101 -> 1:64 (TMR0 tick = 64 us)"},
+    {"addr": "0x041", "instr": "tris", "value": "0x08", "meaning": "GP3 input (IR receiver), GP0, GP1, GP2, GP4, GP5 outputs"}
+  ],
+  "timing": [
+    {"call_site_or_routine": "0x004", "cycles": 7, "exact": true, "notes": "meas_low polling loop iteration while the line is low (btfsc skip 2 + movlw + subwf + btfss + goto 2): edge resolution 7 us; meas_high loop (0x010) also 7"},
+    {"call_site_or_routine": "0x01A", "cycles": 8197, "exact": false, "notes": "GP5 on-time of flash_status (bsf at 0x01A to bcf at 0x01E): 128 TMR0 ticks x 64 us = 8192 us plus a few cycles"},
+    {"call_site_or_routine": "0x043", "cycles": 3, "exact": true, "notes": "wait_frame idle poll loop (btfsc + goto) waiting for the leader burst. Decision thresholds in 64 us ticks: leader low 125..156 (8.0..10.0 ms), leader high >= 53 (3.4 ms) = frame else repeat, data space >= 17 (1.09 ms) = '1', timeout 250 (16 ms)"}
+  ],
+  "behaviors": [
+    "decodes the NEC infrared remote protocol from an IR receiver module on GP3 (active low)",
+    "uses TMR0 with a 1:64 prescaler (64 us/tick) to measure pulse widths by clearing TMR0 at each edge",
+    "validates the 9 ms leader burst (8..10 ms) and distinguishes a 4.5 ms data frame from a 2.25 ms repeat code",
+    "receives 32 bits LSB first into a 4-byte buffer through FSR/INDF (RRF INDF with the bit in carry)",
+    "space longer than ~1.1 ms is a 1 bit, shorter is a 0 bit (carry from SUBWF used directly as the bit)",
+    "checks that the command byte and its inverse XOR to 0xFF and that the address is 0x00; otherwise the frame is ignored",
+    "key 0x0C toggles GP0, 0x18 toggles GP1, 0x5E toggles GP2, 0x08 toggles GP4, 0x16 turns all four outputs off",
+    "flashes a status LED on GP5 for ~8 ms after each valid frame or repeat code",
+    "repeat codes (button held) do not repeat the toggle action",
+    "abandons a frame on any pulse longer than 16 ms (timeout) and waits for the line to go idle"
+  ],
+  "edge_cases": [
+    "'xorlw 0xFF' at 0x06D assembles to 0xFFF, the same value as an erased/unprogrammed word -- it is real code in the middle of the program",
+    "'xorlw 0x00' at 0x071 (REMOTE = 0) is effectively a zero test of W",
+    "chained XORLW dispatch in do_command: the literals 0x14, 0x46, 0x56, 0x1E are XOR differences between successive key codes, the real compared values are 0x0C, 0x18, 0x5E, 0x08, 0x16",
+    "toggle (0x038) is a shared tail reached by GOTO from key_1..key_3 and by fall-through from key_4",
+    "writing TMR0 (clrf TMR0) also clears the prescaler",
+    "OPTION value 0x85 enables weak pull-ups and assigns the prescaler to TMR0 (unlike the common 0xDF)",
+    "rrf INDF,F on a buffer pointed to by FSR; FSR bits 7:5 read back as 1 on this device",
+    "SUBWF result used only for its carry (destination W, then W overwritten)",
+    "no OSCCAL movlw at 0x1FF in this image"
+  ]
+}

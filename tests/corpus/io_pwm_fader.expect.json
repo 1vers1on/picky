@@ -1,0 +1,47 @@
+{
+  "description": "'Breathing' LED cross-fader using software PWM. pwm_frame generates one 256-step PWM frame in which every step takes exactly 9 cycles (a movlw / btfss STATUS,C / movlw select with equal-length paths): GP0 is high while pwm_cnt < duty, GP1 high otherwise, so the two LEDs are complementary (~433 Hz PWM). A brightness level 0..31 is converted to an 8-bit duty by a 32-entry gamma-correction RETLW table. Each level is held for 16 frames (~37 ms) and the level ramps up 0->31 and back down 31->0 under control of a direction flag, giving a ~2.3 s breathing cycle.",
+  "clock_hz": 4000000,
+  "functions": [
+    {"addr": "0x000", "name": "reset", "role": "init", "params": "W = OSCCAL", "returns": "", "notes": "movwf OSCCAL; goto init (0x02E)"},
+    {"addr": "0x002", "name": "gamma", "role": "table", "params": "W = brightness level 0..31 (masked with andlw 0x1F)", "returns": "W = 8-bit PWM duty (gamma ~2.2 curve)", "notes": "computed goto addwf PCL,F at 0x003"},
+    {"addr": "0x024", "name": "pwm_frame", "role": "pwm", "params": "duty (0x08)", "returns": "W = 0", "notes": "256 steps of 9 cycles, GP0 = (pwm_cnt < duty), GP1 = inverse; inner step loop at 0x025"},
+    {"addr": "0x02E", "name": "init", "role": "init", "params": "", "returns": "", "notes": "clrf GPIO, tris 0x3C, level = 0, flags = 0"},
+    {"addr": "0x033", "name": "main", "role": "main", "params": "", "returns": "never", "notes": "duty = gamma(level); 16 frames (frame_loop 0x038); then go_up 0x03D or go_down 0x043"}
+  ],
+  "tables": [
+    {"addr": "0x004", "kind": "retlw", "entries": 32, "notes": "addr = first entry; indexed by W via addwf PCL,F at 0x003 (andlw 0x1F at 0x002); values 0,1,1,2,3,5,7,10,13,17,21,26,32,38,44,52,60,68,77,87,97,108,120,132,145,159,173,188,204,220,237,255 (gamma correction); last entry at 0x023"}
+  ],
+  "variables": [
+    {"addr": "0x07", "name": "pwm_cnt", "role": "PWM step counter 0..255"},
+    {"addr": "0x08", "name": "duty", "role": "PWM duty cycle (compare value)"},
+    {"addr": "0x09", "name": "level", "role": "brightness level 0..31 (state)"},
+    {"addr": "0x0A", "name": "frames", "role": "frames remaining at current level (counter)"},
+    {"addr": "0x0B", "name": "flags", "role": "flags: bit0 = ramp direction (1 = down)"}
+  ],
+  "io_setup": [
+    {"addr": "0x030", "instr": "tris", "value": "0x3C", "meaning": "GP0, GP1 outputs; GP2-GP5 inputs"}
+  ],
+  "timing": [
+    {"call_site_or_routine": "0x025", "cycles": 9, "exact": true, "notes": "one PWM step, identical whether or not the btfss at 0x028 skips (last step of a frame is 8)"},
+    {"call_site_or_routine": "0x024", "cycles": 2308, "exact": true, "notes": "pwm_frame including CALL and RETLW: 2 + 1 + 255*9 + 8 + 2, independent of duty"},
+    {"call_site_or_routine": "0x038", "cycles": 2311, "exact": true, "notes": "frame_loop period (call pwm_frame + decfsz + goto) -> PWM frequency ~432.7 Hz"},
+    {"call_site_or_routine": "0x002", "cycles": 7, "exact": true, "notes": "gamma lookup including CALL (andlw 1 + addwf PCL 2 + retlw 2 + call 2)"},
+    {"call_site_or_routine": "0x033", "cycles": 36995, "exact": true, "notes": "one brightness level step (main loop pass) while ramping up; 36994 while ramping down; full breathe cycle 62 steps ~= 2.29 s"}
+  ],
+  "behaviors": [
+    "software PWM on GP0 with GP1 driven as the complement (two LEDs cross-fade)",
+    "PWM frame of 256 steps at constant 9 cycles per step -> ~433 Hz PWM",
+    "brightness level 0..31 mapped through a gamma-correction lookup table to the 8-bit duty",
+    "level held for 16 PWM frames (~37 ms) then stepped by one",
+    "triangle ramp: level counts up to 31, direction flag set, counts down to 0, flag cleared",
+    "full breathing cycle ~2.3 s"
+  ],
+  "edge_cases": [
+    "btfss STATUS,C at 0x028 skips a movlw: a conditional constant select with balanced timing (movlw does not alter C)",
+    "the gamma table (0x004-0x023) must stay below 0x100 because addwf PCL clears PC bit 8",
+    "incfsz pwm_cnt loop runs 256 times starting from 0 (ends when counter wraps to 0)",
+    "duty=0 keeps GP0 always off; duty=255 gives 255/256 on",
+    "go_down uses the Z flag from decf level (no explicit compare)",
+    "no OPTION write; no OSCCAL movlw at 0x1FF in this image"
+  ]
+}

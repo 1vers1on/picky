@@ -1,0 +1,187 @@
+{
+  "description": "Pedestrian-crossing traffic light (red GP0, amber GP1, green GP2, WALK GP4, request button GP3) on an external RC oscillator with the watchdog enabled. The main loop body sits at 0x1F6-0x1FE and deliberately runs off the end of memory: after MOVWF GPIO at 0x1FE it executes the factory MOVLW at 0x1FF and the PC wraps to 0x000, where the reset code doubles as the loop-back path (checks /TO for a WDT reset, CLRWDT, rewrites OPTION/TRIS, checks RAM signature 0xA5, jumps back to 0x1F6). Each pass is a ~50 ms tick; a 4-state machine (green >=10 s until a pedestrian request, amber 3 s, red+WALK 8 s, red+amber 2 s) is advanced through a computed GOTO when the per-state tick counter expires. A button held at power-up makes the amber lamp blink 5 times and the firmware restarts through GOTO 0x1FF.",
+  "clock_hz": 4000000,
+  "config": {
+    "word": "0xFE7",
+    "fosc": "ExtRC",
+    "wdt": true,
+    "cp": true,
+    "mclre": false,
+    "idlocs": null
+  },
+  "functions": [
+    {
+      "addr": "0x000",
+      "name": "entry",
+      "role": "init",
+      "params": "W = 0x3C from MOVLW at 0x1FF (ignored)",
+      "returns": "jumps to cold_init or main_top",
+      "notes": "reset vector target AND loop-back of the main loop via 0x1FE->0x1FF->0x000 wrap; tests /TO before CLRWDT, refreshes OPTION/TRIS every pass, checks RAM signature magic==0xA5"
+    },
+    {
+      "addr": "0x00C",
+      "name": "next_state",
+      "role": "fsm",
+      "params": "state (RAM)",
+      "returns": "W = 0",
+      "notes": "computed GOTO on state&3 (ADDWF PCL,F at 0x00E); green waits for flags.0 request; sets new state and reloads timer via state_time (stack depth 2)"
+    },
+    {
+      "addr": "0x022",
+      "name": "lamp_pattern",
+      "role": "table",
+      "params": "W = state 0..3",
+      "returns": "W = GPIO lamp pattern",
+      "notes": "ANDLW 3 / ADDWF PCL,F / 4 x RETLW"
+    },
+    {
+      "addr": "0x028",
+      "name": "state_time",
+      "role": "table",
+      "params": "W = state 0..3",
+      "returns": "W = duration in 50 ms ticks",
+      "notes": "ANDLW 3 / ADDWF PCL,F / 4 x RETLW (200, 60, 160, 40)"
+    },
+    {
+      "addr": "0x02E",
+      "name": "tick_50ms",
+      "role": "delay",
+      "params": "none",
+      "returns": "W = 0",
+      "notes": "65 x 256 nested loop, 50120 cycles incl. CALL+RETLW"
+    },
+    {
+      "addr": "0x036",
+      "name": "cold_init",
+      "role": "init",
+      "params": "",
+      "returns": "jumps to main_top or to 0x1FF",
+      "notes": "CLRWDT, OPTION/TRIS, clears GPIO/flags/state, timer=200; stuck-button check on GP3 -> blink amber 5x then GOTO 0x1FF (software restart); else magic=0xA5"
+    },
+    {
+      "addr": "0x1F6",
+      "name": "main_top",
+      "role": "main",
+      "params": "",
+      "returns": "falls off the end (0x1FE -> 0x1FF -> 0x000)",
+      "notes": "tick, latch button request, decrement timer, call next_state when expired, output lamp pattern"
+    }
+  ],
+  "tables": [
+    {
+      "addr": "0x00F",
+      "kind": "goto",
+      "entries": 4,
+      "notes": "state dispatch (green, amber, red, red+amber); indexed by W=state&3 via ADDWF PCL,F at 0x00E"
+    },
+    {
+      "addr": "0x024",
+      "kind": "retlw",
+      "entries": 4,
+      "notes": "lamp patterns 0x04 green, 0x02 amber, 0x11 red+WALK, 0x03 red+amber; ADDWF PCL,F at 0x023"
+    },
+    {
+      "addr": "0x02A",
+      "kind": "retlw",
+      "entries": 4,
+      "notes": "state durations in 50 ms ticks: 200, 60, 160, 40; ADDWF PCL,F at 0x029"
+    }
+  ],
+  "variables": [
+    {
+      "addr": "0x07",
+      "name": "state",
+      "role": "state machine state 0..3"
+    },
+    {
+      "addr": "0x08",
+      "name": "timer",
+      "role": "ticks remaining in current state (also blink counter in cold_init)"
+    },
+    {
+      "addr": "0x09",
+      "name": "flags",
+      "role": "flags: bit0 = pedestrian request latched"
+    },
+    {
+      "addr": "0x0A",
+      "name": "magic",
+      "role": "RAM-initialised signature (0xA5)"
+    },
+    {
+      "addr": "0x0B",
+      "name": "t1",
+      "role": "delay counter (outer)"
+    },
+    {
+      "addr": "0x0C",
+      "name": "t2",
+      "role": "delay counter (inner)"
+    }
+  ],
+  "io_setup": [
+    {
+      "addr": "0x004",
+      "instr": "option",
+      "value": "0x8C",
+      "meaning": "/GPWU=1, /GPPU=0 pull-ups on (GP3 button), T0CS=0, PSA=1 prescaler to WDT 1:16 (~288 ms nominal); rewritten every loop pass"
+    },
+    {
+      "addr": "0x006",
+      "instr": "tris",
+      "value": "0x28",
+      "meaning": "GP0, GP1, GP2, GP4 outputs (red, amber, green, WALK); GP3 input; GP5 = OSC1 (RC)"
+    },
+    {
+      "addr": "0x038",
+      "instr": "option",
+      "value": "0x8C",
+      "meaning": "same as 0x004 (cold_init)"
+    },
+    {
+      "addr": "0x03A",
+      "instr": "tris",
+      "value": "0x28",
+      "meaning": "same as 0x006 (cold_init)"
+    }
+  ],
+  "timing": [
+    {
+      "call_site_or_routine": "0x02E",
+      "cycles": 50120,
+      "exact": true,
+      "notes": "tick_50ms incl. CALL+RETLW: 64*771 + 770 + 2 + 2 + 2; real time depends on the external RC (~50 ms at 4 MHz nominal)"
+    },
+    {
+      "call_site_or_routine": "0x1F6",
+      "cycles": 50148,
+      "exact": true,
+      "notes": "one full main-loop pass 0x1F6 -> 0x1FE -> 0x1FF -> 0x000 -> 0x00B -> 0x1F6 when the state timer does not expire"
+    },
+    {
+      "call_site_or_routine": "0x02A",
+      "cycles": 10029600,
+      "exact": false,
+      "notes": "green minimum = 200 passes x 50148 cycles ~ 10.03 s at nominal 4 MHz RC (extended until a request); amber 60 passes ~3.0 s, red+WALK 160 ~8.0 s, red+amber 40 ~2.0 s; passes that change state take a few extra cycles"
+    }
+  ],
+  "behaviors": [
+    "pedestrian-crossing traffic light: red GP0, amber GP1, green GP2, WALK lamp GP4",
+    "pedestrian request button on GP3 (active low, weak pull-up) is latched in flags.0 each tick",
+    "green stays on (minimum ~10 s) until a request is latched, then amber 3 s, red+WALK 8 s, red+amber 2 s, back to green",
+    "main loop wraps through 0x1FF to 0x000 every ~50 ms pass instead of using a GOTO",
+    "OPTION and TRIS are re-written on every pass (EMI robustness)",
+    "warm/cold start distinguished by RAM signature 0xA5 and by STATUS./TO (watchdog reset forces full init)",
+    "button held at power-up: amber blinks 5 times, then software restart via GOTO 0x1FF",
+    "watchdog enabled (1:16 prescaler), cleared once per pass at 0x002"
+  ],
+  "edge_cases": [
+    "the last main-loop instruction at 0x1FE is not a branch: execution falls into the factory MOVLW at 0x1FF and wraps to 0x000 -- the 0x1FF word is part of the normal loop",
+    "0x000 is both the reset entry and the loop-back target; it does NOT start with MOVWF OSCCAL (RC oscillator)",
+    "explicit GOTO 0x1FF at 0x04A used as a software restart",
+    "/TO is tested at 0x000 before CLRWDT at 0x002 (CLRWDT would set /TO)",
+    "code in 0x1F6-0x1FE (upper half) CALLs subroutines in the lower half; return addresses are full 9-bit",
+    "config 0xFE7: external RC, WDT on, CP on, MCLRE off",
+    "unprogrammed gap 0x04E-0x1F5 between the low code and the main loop"
+  ]
+}

@@ -1,0 +1,82 @@
+{
+  "description": "Thermostat using a DS18B20 1-Wire temperature sensor on GP0, with the watchdog enabled. The 1-Wire bus is bit-banged with open-drain emulation (GP0 latch 0, TRIS 0xF8 = drive low, 0xF9 = release) and cycle-counted slots: reset pulse 487 us with presence detect sampled 70 us after release, write slots of 71 us (3 us low for '1', 64 us low for '0'), read slots of 72 us (2 us low, sampled at 11 us). Each cycle: reset, SKIP ROM (0xCC), CONVERT T (0x44), poll read slots until the sensor returns non-zero (conversion done; no software timeout -- the watchdog is the safety net), reset, SKIP ROM, READ SCRATCHPAD (0xBE), read 9 bytes into RAM 0x13-0x1B through FSR while computing the Dallas/Maxim CRC-8 (reflected poly 0x8C) which must end at 0. The 12-bit temperature is reduced to whole degrees C with SWAPF/ANDLW/IORWF ((msb<<4)|(lsb>>4)); the heater relay on GP1 is switched on below 20 C (or when negative) and off at 22 C or above, holding its state in between. Sensor missing or CRC error: heater forced off and error LED (GP2) on. Then a 1 s pause (4 x 250 ms, CLRWDT every millisecond). At start-up, a watchdog-timeout reset (STATUS./TO = 0) is signalled by 5 flashes of the error LED.",
+  "clock_hz": 4000000,
+  "functions": [
+    {"addr": "0x000", "name": "reset", "role": "init", "params": "W = OSCCAL", "returns": "", "notes": "movwf OSCCAL; goto start (0x052)"},
+    {"addr": "0x002", "name": "delay_w", "role": "delay", "params": "W = N", "returns": "W = 0", "notes": "3*N+4 cycles incl. CALL (3*N+5 with the caller's movlw); used for all 1-Wire slot timing; dly_cnt (0x0A)"},
+    {"addr": "0x006", "name": "ow_reset", "role": "onewire_reset", "params": "none", "returns": "flags.0 (NO_DEV) = 1 if no presence pulse; W = 0", "notes": "bus low 487 us, release, sample GP0 70 us later (0x010), wait 413 us"},
+    {"addr": "0x015", "name": "ow_write", "role": "onewire_write_byte", "params": "W = byte (sent LSB first)", "returns": "W = 0", "notes": "rrf ow_dat -> C; slot start tris 0xF8 at 0x01B; for a 1 the release 'tris GPIO' at 0x01E executes (btfsc C) after 3 us; release at 0x022 after 64 us otherwise"},
+    {"addr": "0x026", "name": "ow_read", "role": "onewire_read_byte", "params": "none", "returns": "ow_dat (0x08) = byte read (LSB first); W = 0", "notes": "2 us low pulse, 'goto $+1' x3 + nop, sample at 0x032 (11 us), rrf into ow_dat"},
+    {"addr": "0x03A", "name": "crc8", "role": "crc", "params": "W = data byte, crc (0x0C) = running CRC", "returns": "crc updated (Dallas/Maxim CRC-8, poly x^8+x^5+x^4+1 reflected 0x8C); W = 0", "notes": "feedback bit = (crc ^ data) & 1 put into C, rrf crc brings it in as bit 7, then xor 0x0C if bit 7 set (completes the 0x8C xor)"},
+    {"addr": "0x049", "name": "delay_ms", "role": "delay", "params": "W = milliseconds", "returns": "W = 0", "notes": "1000 cycles per ms with CLRWDT in the inner loop (watchdog-friendly delay)"},
+    {"addr": "0x052", "name": "start", "role": "init", "params": "", "returns": "", "notes": "option 0xDF, GPIO cleared, tris 0xF9, checks STATUS./TO (0x058) for watchdog reset -> 5 error flashes (0x05C loop)"},
+    {"addr": "0x064", "name": "main_loop", "role": "main", "params": "", "returns": "never", "notes": "measurement cycle: convert, wait (0x06C), read scratchpad + CRC (0x07D), thermostat (0x087..0x09B), pause (0x09F)"},
+    {"addr": "0x09D", "name": "sensor_error", "role": "error handler", "params": "", "returns": "", "notes": "heater off (fail safe), error LED on, falls into pause"}
+  ],
+  "tables": [],
+  "variables": [
+    {"addr": "0x07", "name": "flags", "role": "flags: bit0 = no device present"},
+    {"addr": "0x08", "name": "ow_dat", "role": "1-Wire byte shift register (write/read)"},
+    {"addr": "0x09", "name": "ow_cnt", "role": "1-Wire bit counter"},
+    {"addr": "0x0A", "name": "dly_cnt", "role": "delay counter (delay_w and delay_ms inner loop)"},
+    {"addr": "0x0B", "name": "ms_cnt", "role": "delay_ms outer counter"},
+    {"addr": "0x0C", "name": "crc", "role": "running CRC-8"},
+    {"addr": "0x0D", "name": "crc_dat", "role": "byte being fed into the CRC (shifted)"},
+    {"addr": "0x0E", "name": "crc_cnt", "role": "CRC bit counter"},
+    {"addr": "0x0F", "name": "crc_tmp", "role": "CRC scratch (feedback bit extraction)"},
+    {"addr": "0x10", "name": "byte_cnt", "role": "scratchpad byte counter (9)"},
+    {"addr": "0x11", "name": "temp_c", "role": "temperature in whole degrees C (signed 8-bit)"},
+    {"addr": "0x12", "name": "rep", "role": "repeat counter (WDT flash count, pause loop)"},
+    {"addr": "0x13", "name": "scratch", "role": "9-byte DS18B20 scratchpad buffer 0x13-0x1B (0x13 = temp LSB, 0x14 = temp MSB, 0x1B = CRC)"}
+  ],
+  "io_setup": [
+    {"addr": "0x053", "instr": "option", "value": "0xDF", "meaning": "wake-up off, pull-ups off, T0CS=0 (GP2 usable as LED output), PSA=1 prescaler assigned to the WDT, PS=111 -> WDT period ~18 ms x 128 = ~2.3 s"},
+    {"addr": "0x056", "instr": "tris", "value": "0xF9", "meaning": "GP0 (1-Wire DQ) released/input, GP1 (heater) and GP2 (error LED) outputs"},
+    {"addr": "0x008", "instr": "tris", "value": "0xF8", "meaning": "ow_reset: DQ driven low (reset pulse)"},
+    {"addr": "0x00C", "instr": "tris", "value": "0xF9", "meaning": "ow_reset: DQ released"},
+    {"addr": "0x01B", "instr": "tris", "value": "0xF8", "meaning": "ow_write: start of write slot (DQ low)"},
+    {"addr": "0x01E", "instr": "tris", "value": "0xF9", "meaning": "ow_write: early release for a '1' bit (conditionally skipped)"},
+    {"addr": "0x022", "instr": "tris", "value": "0xF9", "meaning": "ow_write: end of slot release"},
+    {"addr": "0x02A", "instr": "tris", "value": "0xF8", "meaning": "ow_read: start of read slot (DQ low)"},
+    {"addr": "0x02C", "instr": "tris", "value": "0xF9", "meaning": "ow_read: release after 2 us"}
+  ],
+  "timing": [
+    {"call_site_or_routine": "0x008", "cycles": 487, "exact": true, "notes": "reset pulse low time: tris at 0x008 to tris at 0x00C; presence sampled 70 cycles after the release (btfss at 0x010)"},
+    {"call_site_or_routine": "0x065", "cycles": 978, "exact": true, "notes": "call ow_reset incl. CALL/RETLW"},
+    {"call_site_or_routine": "0x018", "cycles": 71, "exact": true, "notes": "write slot period (ow_wr_bit loop): '1' = 3 us low, '0' = 64 us low, recovery 7 us"},
+    {"call_site_or_routine": "0x069", "cycles": 574, "exact": true, "notes": "call ow_write incl. CALL/RETLW, data independent"},
+    {"call_site_or_routine": "0x028", "cycles": 72, "exact": true, "notes": "read slot period (ow_rd_bit loop): low 2 us, sample 11 us after the slot start"},
+    {"call_site_or_routine": "0x06D", "cycles": 581, "exact": true, "notes": "call ow_read incl. CALL/RETLW, data independent"},
+    {"call_site_or_routine": "0x080", "cycles": 102, "exact": true, "notes": "call crc8 incl. CALL/RETLW, data independent (12 cycles per bit)"},
+    {"call_site_or_routine": "0x06C", "cycles": 586, "exact": true, "notes": "one conversion-poll iteration (clrwdt + ow_read + test); ~1280 iterations for a 750 ms conversion"},
+    {"call_site_or_routine": "0x0A2", "cycles": 250004, "exact": true, "notes": "call delay_ms(250) incl. CALL/RETLW"},
+    {"call_site_or_routine": "0x064", "cycles": 1760604, "exact": false, "notes": "main_loop period with a sensor taking 750 ms to convert: ~1.76 s (conversion wait + ~13 ms bus traffic + 1 s pause)"}
+  ],
+  "behaviors": [
+    "bit-banged 1-Wire (Dallas/Maxim) master on GP0 with open-drain emulation via TRIS",
+    "1-Wire reset with presence-pulse detection; missing sensor is reported as an error",
+    "sends SKIP ROM (0xCC) + CONVERT T (0x44), then polls read slots until the DS18B20 reports conversion complete",
+    "sends SKIP ROM + READ SCRATCHPAD (0xBE) and reads the 9-byte scratchpad into RAM via FSR/INDF",
+    "validates the scratchpad with Dallas/Maxim CRC-8 (polynomial 0x31 / reflected 0x8C); CRC over all 9 bytes must be 0",
+    "converts the 1/16 C temperature to whole degrees with SWAPF/ANDLW/IORWF",
+    "thermostat with hysteresis: heater (GP1) on below 20 C or below 0 C, off at 22 C and above, unchanged at 20-21 C",
+    "fail-safe: heater off and error LED (GP2) on if the sensor is missing or the CRC fails",
+    "watchdog timer enabled (config); CLRWDT in the main loop, the conversion wait loop and every millisecond of delay_ms",
+    "relies on the watchdog (~2.3 s) as the timeout if the sensor never finishes converting",
+    "detects a watchdog-timeout reset via STATUS /TO at startup and flashes the error LED 5 times (100 ms on/off)",
+    "takes a measurement roughly every 1.76 s"
+  ],
+  "edge_cases": [
+    "config word 0xFFE: watchdog ENABLED, MCLR enabled, internal RC",
+    "'movlw 0xF9 / btfsc STATUS,C / tris GPIO' (0x01C-0x01E): a conditionally executed TRIS instruction",
+    "'goto $+1' x3 at 0x02D-0x02F are timing NOPs",
+    "STATUS bit 4 (/TO) tested at 0x058 to distinguish watchdog reset from power-on reset",
+    "crc8 uses RRF of a scratch copy just to move bit 0 into carry, then RRF crc so the feedback lands in bit 7; the xor constant is 0x0C not 0x8C",
+    "'movf ow_dat,F' and 'movf crc,F' used purely to set Z (zero test without changing W)",
+    "W is reused across a CALL boundary: 'movf ow_dat,W / movwf INDF / call crc8' passes the same byte to crc8",
+    "two different TRIS constants (0xF8/0xF9) are written many times at runtime; the GP0 latch is re-cleared before each drive-low because BSF/BCF on GP1/GP2 are read-modify-write",
+    "the conversion wait loop at 0x06C has no exit other than the sensor answering (or a watchdog reset)",
+    "temp_c is treated as signed (btfsc temp_c,7) before an unsigned SUBWF comparison",
+    "no OSCCAL movlw at 0x1FF in this image"
+  ]
+}

@@ -1,0 +1,79 @@
+{
+  "description": "Multi-precision math library with a power-on self test. Subroutines (all below 0x100 so CALL can reach them) implement 16-bit increment, 16-bit add and subtract with correct carry/borrow out (MOVF/BTFSC C/INCFSZ/ADDWF idiom), unsigned 16-bit compare returning its result in the C and Z flags, 8x8 -> 16-bit shift-and-add multiply, 16/8 restoring division with a 9-bit partial remainder, and 16-bit binary to 5-digit packed BCD (shift-and-add-3 / double dabble with 'add 3, test bit 3' nibble adjust through FSR/INDF). The main program (placed at 0x100, reached by GOTO only) runs 11 test vectors, comparing results with expected constants via an inlined CHECK macro (movf / xorlw / btfss Z / goto fail). If all pass the green LED (GP0) is lit and the CPU sleeps; on the first failure the red LED (GP1) blinks the failing test number (200 ms on / 250 ms off) followed by a 1.5 s gap, forever.",
+  "clock_hz": 4000000,
+  "functions": [
+    {"addr": "0x000", "name": "reset", "role": "init", "params": "W = OSCCAL", "returns": "", "notes": "movwf OSCCAL; goto main (0x100)"},
+    {"addr": "0x002", "name": "inc16", "role": "math", "params": "acc_hi:acc_lo (0x08:0x07)", "returns": "acc += 1; W = 0", "notes": "incf low, btfsc Z, incf high"},
+    {"addr": "0x006", "name": "add16", "role": "math", "params": "acc_hi:acc_lo, arg_hi:arg_lo (0x0A:0x09)", "returns": "acc = acc + arg; C = carry out of bit 15", "notes": "movf arg_hi,W / btfsc C / incfsz arg_hi,W / addwf acc_hi,F: correct 17th bit even when arg_hi = 0xFF"},
+    {"addr": "0x00D", "name": "sub16", "role": "math", "params": "acc, arg", "returns": "acc = acc - arg; C = 1 no borrow, 0 borrow", "notes": "same idiom with btfss C / incfsz / subwf"},
+    {"addr": "0x014", "name": "cmp16", "role": "math", "params": "acc, arg (unchanged)", "returns": "STATUS.C = (acc >= arg), STATUS.Z = (acc == arg) (unsigned)", "notes": "compares high bytes with subwf ...,W; only if equal compares low bytes; result left in flags (RETLW does not alter STATUS)"},
+    {"addr": "0x01B", "name": "mul8x8", "role": "math", "params": "W = multiplicand, mul_b (0x0B) = multiplier (destroyed)", "returns": "prod_hi:prod_lo (0x0D:0x0C) = W * mul_b", "notes": "8 iterations: rrf mul_b -> C, conditional addwf prod_hi, rrf prod_hi, rrf prod_lo"},
+    {"addr": "0x029", "name": "div16_8", "role": "math", "params": "num_hi:num_lo (aliases of acc, 0x08:0x07) = dividend, divisor (0x0E)", "returns": "num_hi:num_lo = quotient, rem (0x0F) = remainder", "notes": "16 iterations of shift-left/trial-subtract; div_force (0x039) handles a partial remainder that overflowed 8 bits"},
+    {"addr": "0x03E", "name": "bin2bcd", "role": "math", "params": "bin_hi:bin_lo (aliases of acc, destroyed)", "returns": "bcd2 (0x13) = ten-thousands, bcd1 (0x12) = thousands:hundreds, bcd0 (0x11) = tens:units (packed BCD)", "notes": "16 shifts of the chain bcd2:bcd1:bcd0:bin_hi:bin_lo; after each shift except the last calls adj_bcd for bcd0 and bcd1 via FSR (stack depth 2)"},
+    {"addr": "0x052", "name": "adj_bcd", "role": "math", "params": "FSR -> packed BCD byte", "returns": "INDF adjusted: +3 to each nibble >= 5", "notes": "movlw 3 / addwf INDF,W / movwf temp / btfsc temp,3 / movwf INDF, then the same with 0x30 and bit 7"},
+    {"addr": "0x05D", "name": "delay_ms", "role": "delay", "params": "W = milliseconds", "returns": "W = 0", "notes": "1000 cycles per ms; only used by the failure blinker"},
+    {"addr": "0x100", "name": "main", "role": "main", "params": "", "returns": "never", "notes": "self test sequence; test_no (0x15) incremented before each test"},
+    {"addr": "0x1C7", "name": "pass", "role": "result", "params": "", "returns": "never", "notes": "green LED on, SLEEP (goto pass loops back to SLEEP)"},
+    {"addr": "0x1CA", "name": "fail", "role": "error handler", "params": "test_no", "returns": "never", "notes": "blink red LED test_no times, 1.5 s gap, repeat forever"}
+  ],
+  "tables": [],
+  "variables": [
+    {"addr": "0x07", "name": "acc_lo", "role": "16-bit accumulator low byte (also dividend/quotient low and bin2bcd input low)"},
+    {"addr": "0x08", "name": "acc_hi", "role": "16-bit accumulator high byte (also dividend/quotient high and bin2bcd input high)"},
+    {"addr": "0x09", "name": "arg_lo", "role": "16-bit operand low byte"},
+    {"addr": "0x0A", "name": "arg_hi", "role": "16-bit operand high byte"},
+    {"addr": "0x0B", "name": "mul_b", "role": "multiplier (destroyed by mul8x8)"},
+    {"addr": "0x0C", "name": "prod_lo", "role": "product low byte"},
+    {"addr": "0x0D", "name": "prod_hi", "role": "product high byte"},
+    {"addr": "0x0E", "name": "divisor", "role": "8-bit divisor"},
+    {"addr": "0x0F", "name": "rem", "role": "division remainder / partial remainder"},
+    {"addr": "0x10", "name": "count", "role": "loop counter for mul8x8 (8), div16_8 (16), bin2bcd (16)"},
+    {"addr": "0x11", "name": "bcd0", "role": "BCD tens:units"},
+    {"addr": "0x12", "name": "bcd1", "role": "BCD thousands:hundreds"},
+    {"addr": "0x13", "name": "bcd2", "role": "BCD ten-thousands"},
+    {"addr": "0x14", "name": "temp", "role": "scratch (adj_bcd result, mul8x8 multiplicand copy)"},
+    {"addr": "0x15", "name": "test_no", "role": "current self-test number (1..11)"},
+    {"addr": "0x16", "name": "blink", "role": "failure blink counter"},
+    {"addr": "0x17", "name": "ms_cnt", "role": "delay_ms outer counter"},
+    {"addr": "0x18", "name": "ms_inner", "role": "delay_ms inner counter"},
+    {"addr": "0x19", "name": "rep", "role": "failure gap loop counter (6 x 250 ms)"}
+  ],
+  "io_setup": [
+    {"addr": "0x101", "instr": "option", "value": "0xDF", "meaning": "wake-up off, pull-ups off, T0CS=0, prescaler to WDT"},
+    {"addr": "0x104", "instr": "tris", "value": "0xFC", "meaning": "GP0 (green LED) and GP1 (red LED) outputs, GP2-GP5 inputs"}
+  ],
+  "timing": [
+    {"call_site_or_routine": "0x10B", "cycles": 7, "exact": true, "notes": "call inc16 incl. CALL/RETLW, data independent"},
+    {"call_site_or_routine": "0x11D", "cycles": 10, "exact": true, "notes": "call add16 incl. CALL/RETLW, same for all carry paths (sub16 at 0x145/0x159 also 10)"},
+    {"call_site_or_routine": "0x16D", "cycles": 10, "exact": true, "notes": "call cmp16 with equal high bytes (10); 9 when the high bytes differ"},
+    {"call_site_or_routine": "0x184", "cycles": 73, "exact": true, "notes": "call mul8x8 incl. CALL/RETLW, data independent"},
+    {"call_site_or_routine": "0x194", "cycles": 257, "exact": true, "notes": "call div16_8 for 50000/7 incl. CALL/RETLW; data dependent (233 for 0xFFFF/200 at 0x1A8)"},
+    {"call_site_or_routine": "0x1BA", "cycles": 632, "exact": true, "notes": "call bin2bcd incl. CALL/RETLW (data independent; 15 x 2 calls to adj_bcd)"},
+    {"call_site_or_routine": "0x100", "cycles": 1451, "exact": true, "notes": "complete self test from main to the SLEEP at 0x1C8 when all tests pass"}
+  ],
+  "behaviors": [
+    "power-on self test of a 16-bit math library; result shown on two LEDs",
+    "16-bit add with carry propagation into the high byte and a correct carry-out (INCFSZ trick)",
+    "16-bit subtract with borrow (C = 1 means no borrow)",
+    "16-bit unsigned compare using SUBWF and testing C/Z; result returned in STATUS flags",
+    "8x8 -> 16-bit unsigned multiply by shift-and-add (200 * 100 = 20000 = 0x4E20 test vector)",
+    "16-bit by 8-bit unsigned division with remainder (50000 / 7 = 7142 r 6; 65535 / 200 = 327 r 135, which exercises the 9-bit partial remainder path)",
+    "binary to BCD conversion (65535 -> 06 55 35) using shift-and-add-3 with FSR/INDF indirect adjust",
+    "all tests pass -> GP0 LED on and SLEEP",
+    "on failure the GP1 LED blinks the failing test number (200 ms on, 250 ms off), then 1.5 s pause, repeating forever"
+  ],
+  "edge_cases": [
+    "main code lives at 0x100-0x1DB (upper half), only reachable by GOTO; all CALL targets are below 0x100; 0x066-0x0FF is an unprogrammed gap",
+    "add16/sub16 'btfsc/btfss STATUS,C ; incfsz arg_hi,W ; addwf/subwf acc_hi,F': a skip-over-skip chain where INCFSZ is used for its side effect on W and its skip",
+    "cmp16 returns its result only in STATUS (C,Z); callers test flags immediately after the CALL",
+    "xorlw 0xFF at 0x149, 0x15D and 0x161 assemble to 0xFFF (identical to an erased word) but are real code",
+    "'xorlw 0x00' (0x10D, 0x135, 0x139) are zero tests produced by the CHECK macro",
+    "the CHECK macro expands into 11 near-identical 4-instruction compare/branch blocks all jumping to fail (0x1CA)",
+    "RAM aliasing: acc_lo/acc_hi are also num_lo/num_hi (division) and bin_lo/bin_hi (BCD input)",
+    "adj_bcd uses INDF both as source (addwf INDF,W) and conditional destination (movwf INDF)",
+    "bin2bcd: 'decfsz count,F / goto bcd_adjust / retlw 0' -- the loop exit is a RETLW in the middle of the routine",
+    "mul8x8 takes the multiplicand in W but immediately parks it in temp then reloads W",
+    "SLEEP at 0x1C8 followed by 'goto pass' which re-executes bsf + SLEEP",
+    "test vectors are loaded with LOAD16 (movlw low/high pairs) -- constants a disassembler could annotate as 16-bit values"
+  ]
+}

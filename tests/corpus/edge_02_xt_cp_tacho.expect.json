@@ -1,0 +1,126 @@
+{
+  "description": "Frequency (RPM) threshold relay. TMR0 is clocked by external pulses on GP2/T0CKI (T0CS=1, rising edge, prescaler on WDT so 1:1). Each measurement clears TMR0, busy-waits a 250 ms gate (cycle-exact software delay on a 4 MHz crystal), reads the pulse count and compares it with an ON and an OFF threshold (hysteresis). The relay on GP0 and LED on GP1 switch on at >= on_th and off below off_th. A jumper on GP3 (MCLRE off, weak pull-up) selects 200/180 counts (800/720 Hz) when open or 100/90 counts (400/360 Hz) when fitted. No overflow detection: max 255 pulses per gate.",
+  "clock_hz": 4000000,
+  "config": {
+    "word": "0xFE1",
+    "fosc": "XT",
+    "wdt": false,
+    "cp": true,
+    "mclre": false,
+    "idlocs": null
+  },
+  "functions": [
+    {
+      "addr": "0x000",
+      "name": "start",
+      "role": "init",
+      "params": "W = factory OSCCAL value (ignored)",
+      "returns": "falls into main",
+      "notes": "CLRF GPIO, OPTION 0xA8, TRIS 0x3C, clears state, selects thresholds from GP3; does NOT start with MOVWF OSCCAL"
+    },
+    {
+      "addr": "0x010",
+      "name": "main",
+      "role": "main",
+      "params": "",
+      "returns": "infinite loop",
+      "notes": "clrf TMR0 / call gate_250ms / movf TMR0,W -> count; hysteresis compare in is_off (0x016) / is_on (0x01E)"
+    },
+    {
+      "addr": "0x026",
+      "name": "gate_250ms",
+      "role": "delay",
+      "params": "none",
+      "returns": "W = 0",
+      "notes": "nested loop 250 x 249 with NOP (4-cycle inner loop); 250005 cycles incl. CALL+RETLW"
+    }
+  ],
+  "tables": [],
+  "variables": [
+    {
+      "addr": "0x07",
+      "name": "count",
+      "role": "pulse count of the last gate period (copied from TMR0)"
+    },
+    {
+      "addr": "0x08",
+      "name": "on_th",
+      "role": "switch-on threshold (200 or 100)"
+    },
+    {
+      "addr": "0x09",
+      "name": "off_th",
+      "role": "switch-off threshold (180 or 90)"
+    },
+    {
+      "addr": "0x0A",
+      "name": "d1",
+      "role": "delay counter (outer)"
+    },
+    {
+      "addr": "0x0B",
+      "name": "d2",
+      "role": "delay counter (inner)"
+    },
+    {
+      "addr": "0x0C",
+      "name": "state",
+      "role": "state flag: bit0 = relay on"
+    },
+    {
+      "addr": "0x01",
+      "name": "TMR0",
+      "role": "SFR used as external pulse counter (T0CKI)"
+    }
+  ],
+  "io_setup": [
+    {
+      "addr": "0x002",
+      "instr": "option",
+      "value": "0xA8",
+      "meaning": "/GPWU=1 no wake-up, /GPPU=0 pull-ups on (GP3 jumper), T0CS=1 TMR0 clocked from GP2/T0CKI, T0SE=0 rising edge, PSA=1 prescaler to WDT (TMR0 1:1), PS=000"
+    },
+    {
+      "addr": "0x004",
+      "instr": "tris",
+      "value": "0x3C",
+      "meaning": "GP0 (relay) and GP1 (LED) outputs; GP2 (T0CKI) and GP3 (jumper) inputs; GP4/GP5 crystal"
+    }
+  ],
+  "timing": [
+    {
+      "call_site_or_routine": "0x026",
+      "cycles": 250005,
+      "exact": true,
+      "notes": "gate_250ms incl. CALL and RETLW: 2 + 249*1000 + 999 + 2(retlw) + 2(call); 250.005 ms at 4 MHz"
+    },
+    {
+      "call_site_or_routine": "0x011",
+      "cycles": 250005,
+      "exact": true,
+      "notes": "gate window: TMR0 counts from the CLRF TMR0 at 0x010 until MOVF TMR0,W at 0x012 (~250 ms; TMR0 write inhibits counting for 2 cycles)"
+    },
+    {
+      "call_site_or_routine": "0x010",
+      "cycles": 250015,
+      "exact": true,
+      "notes": "one main-loop pass (0x010 back to 0x010) when the relay stays off: 1 + 250005 + 2 + 7"
+    }
+  ],
+  "behaviors": [
+    "TMR0 counts external pulses on GP2/T0CKI (T0CS=1, rising edge, no prescaler)",
+    "frequency counter with 250 ms software gate (count read from TMR0 after a calibrated delay)",
+    "threshold switch with hysteresis drives a relay on GP0 and an LED on GP1",
+    "GP3 jumper selects thresholds: open = ON >=200 / OFF <180 counts (800/720 Hz), fitted = ON >=100 / OFF <90 (400/360 Hz)",
+    "relay on/off state kept in state.0",
+    "runs from a 4 MHz XT crystal; the factory OSCCAL value delivered in W is ignored",
+    "no TMR0 overflow detection: more than 255 pulses per gate wraps around"
+  ],
+  "edge_cases": [
+    "raw __config 0xFE1 must be decoded from bits: FOSC=01 XT, WDTE=0, /CP=0 (protected), MCLRE=0 (GP3 is an input)",
+    "code at 0x000 does NOT begin with MOVWF OSCCAL (starts with CLRF GPIO); the MOVLW 0x5C at 0x1FF is the factory calibration word whose W is simply overwritten",
+    "TMR0 is an event counter (T0CS=1), not a timebase; it is written (CLRF) and read (MOVF) around a delay",
+    "SUBWF count,W with the carry used as a >= comparison (C=1 when count >= threshold)",
+    "GP3 used as a plain input because MCLRE is off"
+  ]
+}

@@ -1,0 +1,243 @@
+{
+  "description": "Two-button combination lock. Keys A (GP3) and B (GP4) are active low; the 8-key secret code A B B A B A A B (0/1) is stored in a RETLW table. Each debounced key press is compared with the expected key for the current position; a wrong key resets the position and gives three ~50 ms beeps (~2 kHz square wave on GP2), the full correct code clears the locked flag and gives one beep. When unlocked the door strike (GP0) and green LED (GP1) are energised; the strike is released as soon as the door switch (GP5) reports the door open unless both keys are held, or after ~5 s (250 x 20 ms). The code is written to exercise skip-instruction corner cases: skip-over-skip chains, a three-deep skip chain, a skip that is the last word before a table, GOTOs into the middle of a table, a MOVWF PCL table dispatch, a DECFSZ that skips a CALL and a skip over a MOVLW.",
+  "clock_hz": 4000000,
+  "config": {
+    "word": "0xFEA",
+    "fosc": "IntRC",
+    "wdt": false,
+    "cp": false,
+    "mclre": false,
+    "idlocs": null
+  },
+  "functions": [
+    {
+      "addr": "0x002",
+      "name": "code_digit",
+      "role": "table",
+      "params": "W = position 0..7",
+      "returns": "W = expected key (0 = A, 1 = B)",
+      "notes": "computes code_tbl+W (MOVLW 0x07 / ADDWF tmp,W) and jumps with MOVWF PCL at 0x005; index not masked"
+    },
+    {
+      "addr": "0x006",
+      "name": "door_closed",
+      "role": "input",
+      "params": "none (reads GP5)",
+      "returns": "W = 1 if GP5 low (door closed), else 0",
+      "notes": "single BTFSC GPIO,5 that falls into / skips over table entries 0 and 1 (RETLW 0 / RETLW 1) of code_tbl"
+    },
+    {
+      "addr": "0x00F",
+      "name": "is_locked",
+      "role": "status",
+      "params": "flags.0",
+      "returns": "W = 1 if locked, 0 if unlocked",
+      "notes": "BTFSC flags,0 then GOTO 0x00B (code_tbl[4] = RETLW 1) / GOTO 0x00A (code_tbl[3] = RETLW 0): tail-jumps into the middle of the table"
+    },
+    {
+      "addr": "0x012",
+      "name": "beep_n",
+      "role": "sound",
+      "params": "W = number of beeps",
+      "returns": "W = 0",
+      "notes": "loop: CALL beep; DECFSZ bcount; CALL beep_gap (skipped after last beep); stack depth 2"
+    },
+    {
+      "addr": "0x01A",
+      "name": "beep_gap",
+      "role": "delay",
+      "params": "none",
+      "returns": "W = 0",
+      "notes": "entry point: mask=0 then GOTO bp_common (0x01D) -> ~50 ms of silence with identical timing"
+    },
+    {
+      "addr": "0x01C",
+      "name": "beep",
+      "role": "sound",
+      "params": "none",
+      "returns": "W = 0",
+      "notes": "entry point: mask=0x04, falls into bp_common: 200 half periods of 252 cycles toggling GP2 (~1984 Hz, ~50 ms)"
+    },
+    {
+      "addr": "0x029",
+      "name": "wait_20ms",
+      "role": "delay",
+      "params": "none",
+      "returns": "W = 0",
+      "notes": "26 x 256 nested loop, 20051 cycles incl. CALL+RETLW"
+    },
+    {
+      "addr": "0x031",
+      "name": "init",
+      "role": "init",
+      "params": "",
+      "returns": "falls into main_loop",
+      "notes": "OPTION 0x8F, GPIO=0, TRIS 0x38, pos=0, flags.0 (locked)=1"
+    },
+    {
+      "addr": "0x038",
+      "name": "main_loop",
+      "role": "main",
+      "params": "",
+      "returns": "infinite loop",
+      "notes": "is_locked? -> unlocked (0x05B); else skip-over-skip chain at 0x03C-0x03E goes to key_down (0x040) when A or B is down"
+    },
+    {
+      "addr": "0x040",
+      "name": "key_down",
+      "role": "input",
+      "params": "",
+      "returns": "jumps to main_loop / wrong",
+      "notes": "debounce, digit = 0 if GP3 still low else 1 (BTFSC skipping MOVLW 1), wait for release, compare with code_digit(pos)"
+    },
+    {
+      "addr": "0x057",
+      "name": "wrong",
+      "role": "handler",
+      "params": "",
+      "returns": "jumps to main_loop",
+      "notes": "pos=0, three beeps"
+    },
+    {
+      "addr": "0x05B",
+      "name": "unlocked",
+      "role": "handler",
+      "params": "",
+      "returns": "jumps to main_loop",
+      "notes": "strike+LED on, 250 x 20 ms timeout loop (ul_loop 0x05F) with three-deep skip chain at 0x060-0x063; relock_now at 0x06D"
+    }
+  ],
+  "tables": [
+    {
+      "addr": "0x007",
+      "kind": "retlw",
+      "entries": 8,
+      "notes": "secret code 0,1,1,0,1,0,0,1; dispatched with MOVWF PCL at 0x005 (base computed as MOVLW 0x07 + index); entries 0 and 1 are also the two return paths of door_closed's BTFSC at 0x006; entries 3 and 4 are GOTO targets from is_locked (0x010, 0x011)"
+    }
+  ],
+  "variables": [
+    {
+      "addr": "0x07",
+      "name": "pos",
+      "role": "number of correct keys entered (0..8)"
+    },
+    {
+      "addr": "0x08",
+      "name": "digit",
+      "role": "key just entered (0 = A, 1 = B)"
+    },
+    {
+      "addr": "0x09",
+      "name": "tmp",
+      "role": "scratch (code_digit index / door state)"
+    },
+    {
+      "addr": "0x0A",
+      "name": "flags",
+      "role": "flags: bit0 = locked"
+    },
+    {
+      "addr": "0x0B",
+      "name": "bcount",
+      "role": "beeps remaining"
+    },
+    {
+      "addr": "0x0C",
+      "name": "mask",
+      "role": "GPIO XOR mask for beep (0x04) or silent gap (0x00)"
+    },
+    {
+      "addr": "0x0D",
+      "name": "d1",
+      "role": "delay counter (outer)"
+    },
+    {
+      "addr": "0x0E",
+      "name": "d2",
+      "role": "delay counter (inner)"
+    },
+    {
+      "addr": "0x0F",
+      "name": "relock",
+      "role": "unlock timeout counter (20 ms ticks)"
+    }
+  ],
+  "io_setup": [
+    {
+      "addr": "0x032",
+      "instr": "option",
+      "value": "0x8F",
+      "meaning": "/GPWU=1, /GPPU=0 weak pull-ups on (GP3), T0CS=0 (GP2 is I/O), PSA=1 prescaler to WDT, PS=1:128"
+    },
+    {
+      "addr": "0x035",
+      "instr": "tris",
+      "value": "0x38",
+      "meaning": "GP0 strike, GP1 LED, GP2 buzzer outputs; GP3 key A, GP4 key B, GP5 door switch inputs"
+    }
+  ],
+  "timing": [
+    {
+      "call_site_or_routine": "0x029",
+      "cycles": 20051,
+      "exact": true,
+      "notes": "wait_20ms incl. CALL+RETLW: 25*771 + 770 + 2 + 2 + 2"
+    },
+    {
+      "call_site_or_routine": "0x01C",
+      "cycles": 50407,
+      "exact": true,
+      "notes": "beep incl. CALL+RETLW; half period 252 cycles -> ~1984 Hz tone for ~50 ms"
+    },
+    {
+      "call_site_or_routine": "0x01A",
+      "cycles": 50409,
+      "exact": true,
+      "notes": "beep_gap incl. CALL+RETLW (2 cycles more than beep because of the extra GOTO)"
+    },
+    {
+      "call_site_or_routine": "0x055",
+      "cycles": 50417,
+      "exact": true,
+      "notes": "CALL beep_n with W=1 incl. CALL+RETLW (no gap after the single beep)"
+    },
+    {
+      "call_site_or_routine": "0x059",
+      "cycles": 252059,
+      "exact": true,
+      "notes": "CALL beep_n with W=3 incl. CALL+RETLW: 3 beeps + 2 gaps"
+    },
+    {
+      "call_site_or_routine": "0x002",
+      "cycles": 9,
+      "exact": true,
+      "notes": "code_digit incl. CALL+RETLW"
+    },
+    {
+      "call_site_or_routine": "0x05F",
+      "cycles": 5020000,
+      "exact": false,
+      "notes": "unlock timeout ~250 iterations of ~20.08 ms = ~5.0 s"
+    }
+  ],
+  "behaviors": [
+    "8-key A/B combination lock, code A B B A B A A B stored as RETLW table",
+    "keys A (GP3) and B (GP4) active low, 20 ms debounce on press and release",
+    "wrong key: entry restarts and 3 beeps; correct code: 1 beep and unlock",
+    "piezo on GP2 driven with a ~2 kHz software square wave, ~50 ms beeps separated by ~50 ms gaps",
+    "unlocked: door strike GP0 and LED GP1 on; strike released when the door switch GP5 goes high (door opened) unless both keys are held, or after ~5 s",
+    "LED GP1 mirrors the door switch while unlocked",
+    "locked/unlocked state held in flags.0"
+  ],
+  "edge_cases": [
+    "skip-over-skip chain at 0x03C-0x03F (BTFSC GP3 / BTFSS GP4 / GOTO key_down / GOTO main_loop): key_down taken iff GP3==0 OR GP4==0",
+    "three-deep chain at 0x060-0x064 (BTFSS GP3 / BTFSC GP4 / BTFSS GP5 / GOTO ul_keep / GOTO relock_now): ul_keep taken iff (GP3==0 AND GP4==0) OR GP5==0",
+    "BTFSC at 0x006 is the last instruction before the table at 0x007: both of its outcomes are table entries (RETLW 0 at 0x007, RETLW 1 at 0x008) -- these words are reached as code and as table data",
+    "is_locked: BTFSC flags,0 skips over GOTO 0x00B; both GOTO targets (0x00A, 0x00B) are in the middle of the code table",
+    "table dispatch with MOVWF PCL at 0x005, table not adjacent to the jump; the instruction after MOVWF PCL (0x006) is a separate function entry, not a fall-through",
+    "DECFSZ at 0x014 skips a CALL (0x015), not a GOTO",
+    "BTFSC at 0x042 skips a MOVLW (conditional constant: W=0 or 1 at 0x044)",
+    "beep (0x01C) and beep_gap (0x01A) are two entry points sharing one body (bp_common 0x01D)",
+    "is_locked returns via RETLW which does not set Z: caller uses IORLW 0 at 0x039"
+  ]
+}

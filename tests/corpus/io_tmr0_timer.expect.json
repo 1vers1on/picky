@@ -1,0 +1,46 @@
+{
+  "description": "Status blinker timed entirely by TMR0 (no counted software delay loops). OPTION selects the internal instruction clock with a 1:4 prescaler (4 us per TMR0 tick) and clears T0CS so GP2 can be an output. tmr_wait_ms preloads TMR0 with 8 and detects the 255->0 overflow by waiting for TMR0 bit 7 to set and then clear again; wait_ticks measures elapsed ticks against a TMR0 snapshot with subtraction. The main loop blinks GP2 at 1 Hz (500 ms on / 500 ms off), gives a 400 us blip on GP0 at the start of each second, and toggles GP1 every 10 seconds.",
+  "clock_hz": 4000000,
+  "functions": [
+    {"addr": "0x000", "name": "reset", "role": "init", "params": "W = OSCCAL", "returns": "", "notes": "movwf OSCCAL; goto init (0x017)"},
+    {"addr": "0x002", "name": "tmr_wait_ms", "role": "delay", "params": "W = number of milliseconds (0 = 256)", "returns": "W = 0", "notes": "per ms: TMR0 = 8, poll btfss TMR0,7 (0x005) then btfsc TMR0,7 (0x007) = overflow detection"},
+    {"addr": "0x00C", "name": "wait_ticks", "role": "delay", "params": "W = number of TMR0 ticks (4 us each), 1..255", "returns": "W = 0", "notes": "snapshot TMR0 into t_start; loop until (TMR0 - t_start) >= ticks using subwf and the carry flag; does not write TMR0"},
+    {"addr": "0x017", "name": "init", "role": "init", "params": "", "returns": "", "notes": "option 0xD1, clrf GPIO, tris 0x38, clrf seconds"},
+    {"addr": "0x01D", "name": "main", "role": "main", "params": "", "returns": "never", "notes": "one pass per second; seconds counter logic at 0x02B-0x033"}
+  ],
+  "tables": [],
+  "variables": [
+    {"addr": "0x07", "name": "ms_cnt", "role": "delay counter (milliseconds remaining)"},
+    {"addr": "0x08", "name": "ticks", "role": "requested tick count (wait_ticks parameter)"},
+    {"addr": "0x09", "name": "t_start", "role": "TMR0 timestamp at start of wait_ticks"},
+    {"addr": "0x0A", "name": "elapsed", "role": "elapsed ticks (TMR0 - t_start)"},
+    {"addr": "0x0B", "name": "seconds", "role": "seconds counter 0..9 (state)"}
+  ],
+  "io_setup": [
+    {"addr": "0x018", "instr": "option", "value": "0xD1", "meaning": "/GPWU=1, /GPPU=1, T0CS=0 (internal clock, GP2 usable as I/O), T0SE=1, PSA=0 (prescaler assigned to TMR0), PS=001 (1:4) -> TMR0 tick 4 us, overflow every 1.024 ms"},
+    {"addr": "0x01B", "instr": "tris", "value": "0x38", "meaning": "GP0, GP1, GP2 outputs; GP3, GP4, GP5 inputs"}
+  ],
+  "timing": [
+    {"call_site_or_routine": "0x002", "cycles": 1006, "exact": false, "notes": "tmr_wait_ms(W=1) including CALL; ~1002 cycles per additional ms (248 ticks * 4 + 2-cycle TMR0 write inhibit + poll/loop overhead), polling jitter of a few cycles; W=250 ~= 250504 cycles (~250.5 ms)"},
+    {"call_site_or_routine": "0x00C", "cycles": 414, "exact": false, "notes": "wait_ticks(W=100) including CALL ~= 4*W + 14 cycles; depends on TMR0 prescaler phase"},
+    {"call_site_or_routine": "0x020", "cycles": 414, "exact": false, "notes": "call wait_ticks with W=100 -> GP0 blip of ~400 us (bsf 0x01E to bcf 0x021)"},
+    {"call_site_or_routine": "0x01D", "cycles": 1002445, "exact": false, "notes": "one main loop pass ~1.0024 s (4 x tmr_wait_ms(250) + 400 us blip + overhead)"}
+  ],
+  "behaviors": [
+    "TMR0 runs from the internal instruction clock with a 1:4 prescaler (4 us per tick)",
+    "detects TMR0 overflow by polling bit 7 of TMR0 (wait until set, then wait until clear) - the baseline core has no T0IF flag",
+    "measures elapsed time as TMR0 - start (mod 256) compared with the requested ticks using SUBWF and the carry flag",
+    "GP2 status LED blinks at ~1 Hz with 50 % duty (500 ms on / 500 ms off)",
+    "GP0 gives a ~400 us blip at the start of every second",
+    "GP1 toggles every 10 seconds (20 s period), seconds counter 0x0B counts 0..9",
+    "OPTION T0CS=0 is required so that GP2 (T0CKI) works as an output"
+  ],
+  "edge_cases": [
+    "btfss/btfsc on TMR0 bit 7 (file 0x01) are timer polls, not RAM flags",
+    "writing TMR0 (movwf TMR0 at 0x004) clears the prescaler and inhibits counting for 2 cycles, so timings are approximate",
+    "subwf TMR0,W at 0x010 has d=0: TMR0 is read, not modified",
+    "xorwf GPIO,f at 0x032 toggles GP1 directly on the port (read-modify-write)",
+    "seconds wrap compares with xorwf seconds,W / btfss STATUS,Z (W is clobbered, seconds unchanged)",
+    "no OSCCAL movlw at 0x1FF in this image"
+  ]
+}

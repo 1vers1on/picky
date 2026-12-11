@@ -1,0 +1,51 @@
+{
+  "description": "Doorbell / tone generator. A piezo sounder sits between GP4 and GP5, which are driven in anti-phase (bridge drive) by a cycle-exact square-wave routine; GP0 is a 'ringing' LED that is lit while a tone plays. tone takes the half-period constant N in W and the number of full periods in 'dur'; each half period is exactly 4*N+6 cycles (the high half is padded with goto $+1 / nop to match the low half), so f = 1 MHz / (8N+12). At power-up it plays a 50 ms 2 kHz chirp (N=61). On a debounced press of the GP3 button (weak pull-up) it plays 'ding' (E5, N=188, ~659.6 Hz, 250 periods ~379 ms), a 30 ms gap, then 'dong' (C5, N=237, ~524.1 Hz, 255 periods ~487 ms). If the button is still held afterwards it plays an E5/C5 warble alarm until release, then waits for release with debounce.",
+  "clock_hz": 4000000,
+  "functions": [
+    {"addr": "0x000", "name": "reset", "role": "init", "params": "W = OSCCAL", "returns": "", "notes": "movwf OSCCAL; goto init (0x01F)"},
+    {"addr": "0x002", "name": "tone", "role": "tone", "params": "W = half-period constant N (half period = 4N+6 cycles); dur (0x09) = number of full periods (0 = 256)", "returns": "W = 0; leaves GPIO = 0x21 (GP5 high, LED on)", "notes": "writes 0x11 (GP4=1, GP0 LED) at 0x004 and 0x21 (GP5=1, GP0 LED) at 0x00D; inner loops t_hi 0x007 and t_lo 0x010 (nop/decfsz/goto, 4 cycles/pass)"},
+    {"addr": "0x016", "name": "delay_ms", "role": "delay", "params": "W = milliseconds (0 = 256)", "returns": "W = 0", "notes": "248 passes x 4 cycles; 996 cycles per ms"},
+    {"addr": "0x01F", "name": "init", "role": "init", "params": "", "returns": "", "notes": "option 0x9F, clrf GPIO, tris 0x0A, power-on chirp (dur=100, N=61), clrf GPIO"},
+    {"addr": "0x029", "name": "wait_press", "role": "main", "params": "", "returns": "never", "notes": "poll GP3 low, 20 ms debounce, ding (0x02F), gap, dong (0x036), warble loop (0x03B) while held, wait_release (0x046)"}
+  ],
+  "tables": [],
+  "variables": [
+    {"addr": "0x07", "name": "half_n", "role": "tone half-period constant N"},
+    {"addr": "0x08", "name": "dcnt", "role": "tone inner delay counter"},
+    {"addr": "0x09", "name": "dur", "role": "tone duration in full periods (parameter)"},
+    {"addr": "0x0A", "name": "ms_cnt", "role": "delay counter (milliseconds)"},
+    {"addr": "0x0B", "name": "dly", "role": "delay counter (inner)"}
+  ],
+  "io_setup": [
+    {"addr": "0x020", "instr": "option", "value": "0x9F", "meaning": "/GPWU=1, /GPPU=0 (weak pull-ups on for the GP3 button), T0CS=0, T0SE=1, PSA=1, PS=111"},
+    {"addr": "0x023", "instr": "tris", "value": "0x0A", "meaning": "GP1, GP3 inputs; GP0 (LED), GP2 (unused), GP4, GP5 (piezo bridge) outputs"}
+  ],
+  "timing": [
+    {"call_site_or_routine": "0x004", "cycles": 758, "exact": true, "notes": "half period for general N is 4N+6 cycles between successive GPIO writes at 0x004 and 0x00D (both halves equal); value shown is for N=188 (E5) -> period 1516 cycles = 659.63 Hz"},
+    {"call_site_or_routine": "0x027", "cycles": 50004, "exact": true, "notes": "power-on chirp call (N=61 -> half period 250 cycles = 2000.0 Hz, dur=100) including CALL; formula dur*(8N+12) + 4 incl. CALL"},
+    {"call_site_or_routine": "0x032", "cycles": 379004, "exact": true, "notes": "'ding' call: N=188 (659.63 Hz), dur=250, including CALL"},
+    {"call_site_or_routine": "0x039", "cycles": 486544, "exact": true, "notes": "'dong' call: N=237 (half period 954 cycles, 524.11 Hz), dur=255, including CALL"},
+    {"call_site_or_routine": "0x040", "cycles": 60644, "exact": true, "notes": "warble E5 segment: N=188, dur=40, including CALL"},
+    {"call_site_or_routine": "0x044", "cycles": 61060, "exact": true, "notes": "warble C5 segment: N=237, dur=32, including CALL"},
+    {"call_site_or_routine": "0x016", "cycles": 19924, "exact": true, "notes": "delay_ms(W=20) including CALL; formula 996*W + 4 incl. CALL"}
+  ],
+  "behaviors": [
+    "generates square-wave tones on GP4/GP5 in anti-phase (bridge-driven piezo)",
+    "tone half period is cycle-exact: 4*N + 6 instruction cycles, f = 1e6 / (8N + 12) Hz",
+    "power-on: 2 kHz chirp for 50 ms",
+    "waits for the GP3 button (active low, weak pull-up) with a 20 ms debounce",
+    "plays a two-note doorbell: ding E5 ~659.6 Hz for ~379 ms, 30 ms gap, dong C5 ~524.1 Hz for ~487 ms",
+    "if the button is still held, plays an alternating E5/C5 warble alarm (~61 ms each) until release",
+    "GP0 LED is lit while a tone plays; GPIO is cleared (piezo pins both low) between tones",
+    "GP4/GP5 are usable as I/O because the internal RC oscillator is selected"
+  ],
+  "edge_cases": [
+    "goto $+1 at 0x00A plus nop at 0x00B are deliberate timing padding to balance the two half-periods",
+    "tone keeps its half-period constant in RAM (half_n) and reloads dcnt twice per period",
+    "the tone routine writes whole GPIO bytes (0x11 / 0x21) so it also drives the LED on GP0",
+    "dur is passed in RAM (0x09), N in W: a mixed register/W calling convention",
+    "wait_release (0x046) re-executes clrf GPIO each poll iteration",
+    "warble loop exits only via btfsc GPIO,3 / goto wait_release",
+    "no OSCCAL movlw at 0x1FF in this image"
+  ]
+}

@@ -1,0 +1,55 @@
+{
+  "description": "Direct digital synthesis (DDS) sine-wave generator. A 16-bit phase accumulator (acc_hi:acc_lo at 0x08:0x07) is advanced by a 16-bit tuning word every sample in an isochronous 22-cycle loop (fs = 45454.5 Hz at 4 MHz). The top 5 accumulator bits (acc_hi >> 3, via three rrf and an andlw 0x1F) index a 32-entry RETLW sine table whose values drive a 5-bit R-2R DAC on GP0,GP1,GP2,GP4,GP5 (bits spread around input-only GP3). A push button on GP3 cycles the output frequency 1 kHz (power-up) -> 2 kHz -> 250 Hz -> 500 Hz -> 1 kHz using tuning words 1442/2884/360/721 stored as hi/lo byte pairs in a second RETLW table. Button handling debounces (~20 ms), waits for release and re-debounces; the output freezes while the button is handled.",
+  "clock_hz": 4000000,
+  "functions": [
+    {"addr": "0x000", "name": "reset", "role": "init", "params": "W = OSCCAL", "returns": "", "notes": "movwf OSCCAL; goto init (0x03F)"},
+    {"addr": "0x002", "name": "sine_table", "role": "table", "params": "W = phase index (andlw 0x1F)", "returns": "W = DAC code in GPIO bit layout", "notes": "32-entry sine, levels 0..31 mapped as (lv&7)|((lv&0x18)<<1)"},
+    {"addr": "0x024", "name": "tw_table", "role": "table", "params": "W = 2*sel (high byte) or 2*sel+1 (low byte), andlw 0x07", "returns": "W = tuning word byte", "notes": "4 x 16-bit big-endian constants: 0x0168, 0x02D1, 0x05A2, 0x0B44"},
+    {"addr": "0x02E", "name": "load_tw", "role": "init", "params": "sel (0x0C) = frequency index 0..3", "returns": "tw_hi (0x0A), tw_lo (0x09)", "notes": "W = sel*2 via bcf C / rlf; calls tw_table twice (call depth 2)"},
+    {"addr": "0x037", "name": "debounce", "role": "delay", "params": "", "returns": "W = 0", "notes": "~20 ms nested decfsz loop (26 x 256)"},
+    {"addr": "0x03F", "name": "init", "role": "init", "params": "", "returns": "", "notes": "GPIO=0, OPTION=0x8F, TRIS=0x08, accumulator cleared, sel=2, load_tw; falls into sample_loop"},
+    {"addr": "0x049", "name": "sample_loop", "role": "main", "params": "", "returns": "", "notes": "isochronous DDS loop: 16-bit add, index, sine lookup, movwf GPIO, button test"},
+    {"addr": "0x058", "name": "btn_down", "role": "input_handler", "params": "", "returns": "", "notes": "debounce, confirm press, sel=(sel+1)&3, load_tw, wait for release (0x05F btfss / goto $-1), debounce, back to sample_loop"}
+  ],
+  "tables": [
+    {"addr": "0x004", "kind": "retlw", "entries": 32, "notes": "sine table (one period, 5-bit levels spread around GP3); indexed by W via addwf PCL,F at 0x003 after andlw 0x1F at 0x002"},
+    {"addr": "0x026", "kind": "retlw", "entries": 8, "notes": "4 tuning words as interleaved hi/lo byte pairs (0x01,0x68, 0x02,0xD1, 0x05,0xA2, 0x0B,0x44); indexed via addwf PCL,F at 0x025 after andlw 0x07 at 0x024"}
+  ],
+  "variables": [
+    {"addr": "0x07", "name": "acc_lo", "role": "phase accumulator low byte"},
+    {"addr": "0x08", "name": "acc_hi", "role": "phase accumulator high byte"},
+    {"addr": "0x09", "name": "tw_lo", "role": "tuning word low byte (phase increment)"},
+    {"addr": "0x0A", "name": "tw_hi", "role": "tuning word high byte (phase increment)"},
+    {"addr": "0x0B", "name": "tmp", "role": "temp (table index / shifted phase)"},
+    {"addr": "0x0C", "name": "sel", "role": "state: frequency select 0..3"},
+    {"addr": "0x0D", "name": "dcnt", "role": "delay counter (debounce inner)"},
+    {"addr": "0x0E", "name": "dcnt2", "role": "delay counter (debounce outer)"}
+  ],
+  "io_setup": [
+    {"addr": "0x041", "instr": "option", "value": "0x8F", "meaning": "wake-up disabled, weak pull-ups ON (GP3 button), T0CS=0 so GP2 is an output, prescaler to WDT"},
+    {"addr": "0x043", "instr": "tris", "value": "0x08", "meaning": "GP3 input; GP0,GP1,GP2,GP4,GP5 outputs (5-bit DAC)"}
+  ],
+  "timing": [
+    {"call_site_or_routine": "0x049", "cycles": 22, "exact": true, "notes": "sample_loop period on the no-button path: add 6 + shift 4 + call sine_table 7 (incl. CALL/RETLW) + movwf 1 + btfss skip 2 + goto 2; fs = 45454.5 Hz, f_out = fs*tw/65536"},
+    {"call_site_or_routine": "0x053", "cycles": 7, "exact": true, "notes": "call sine_table including CALL and RETLW"},
+    {"call_site_or_routine": "0x037", "cycles": 20051, "exact": true, "notes": "debounce including CALL and RETLW: 2+2+26*(1+767+3)-1+2 (~20 ms)"},
+    {"call_site_or_routine": "0x02E", "cycles": 24, "exact": true, "notes": "load_tw including CALL and RETLW"}
+  ],
+  "behaviors": [
+    "generates a sine wave with a 16-bit phase-accumulator DDS and a 32-sample lookup table",
+    "outputs a 5-bit R-2R DAC value to GPIO every 22 us (45.45 kHz sample rate)",
+    "DAC bits skip GP3 (input-only): table values use GP0-GP2 for bits 0-2 and GP4-GP5 for bits 3-4",
+    "default output frequency 1 kHz (tuning word 1442); button on GP3 cycles 250 Hz / 500 Hz / 1 kHz / 2 kHz",
+    "button press is debounced (~20 ms), waits for release, output freezes during the press",
+    "16-bit addition with carry propagation via btfsc STATUS,C / incf"
+  ],
+  "edge_cases": [
+    "__idlocs 0xD05E puts words 0x00D,0x000,0x005,0x00E at addresses 0x200-0x203 in the hex file -- these are ID locations, not program memory",
+    "no movlw at 0x1FF in this image",
+    "tw_table stores 16-bit values as hi/lo byte pairs; a good disassembler might combine them as 0x0168, 0x02D1, 0x05A2, 0x0B44",
+    "rrf acc_hi,W pulls the stale carry into bit 7; correctness depends on the andlw 0x1F inside sine_table",
+    "btfss GPIO,3 / goto $-1 at 0x05F-0x060 is a wait-for-release loop",
+    "the sample loop must be recognized as timing-critical: every path through 0x049-0x057 (no button) is exactly 22 cycles because btfsc/incf is constant-time",
+    "init (0x03F) falls through into sample_loop (0x049) after call load_tw"
+  ]
+}

@@ -1,0 +1,52 @@
+{
+  "description": "Heartbeat indicator built from a small library of calibrated software delays. GP0 does a 'lub-dub' double blink (50 ms on, 100 ms off, 50 ms on), then an 11 us sync pulse is emitted on GP2, followed by an 800 ms pause (4 x 200 ms) and a ~20 ms flash on GP1; the whole beat repeats every ~1.02 s (~59 bpm). delay_ms takes the millisecond count in W and calls a NOP-padded 1 ms core loop (exactly 1000 cycles per ms), delay_20ms_up is a 16-bit count-up INCFSZ delay and delay_10us is straight-line 'goto $+1' padding. OPTION clears T0CS so GP2 can be used as an output.",
+  "clock_hz": 4000000,
+  "functions": [
+    {"addr": "0x000", "name": "reset", "role": "init", "params": "W = OSCCAL", "returns": "", "notes": "movwf OSCCAL; goto start (0x01A)"},
+    {"addr": "0x002", "name": "delay_ms", "role": "delay", "params": "W = number of milliseconds (0 = 256)", "returns": "W = 0", "notes": "loop calls delay_1ms_core once per ms; 1000 cycles per ms; uses ms_cnt (0x07)"},
+    {"addr": "0x007", "name": "delay_1ms_core", "role": "delay", "params": "none", "returns": "W = 0", "notes": "248 passes of nop/decfsz/goto (4 cycles), 995 cycles excl. CALL; uses inner (0x08)"},
+    {"addr": "0x00D", "name": "delay_10us", "role": "delay", "params": "none", "returns": "W = 0", "notes": "three 'goto $+1' 2-cycle NOPs + retlw; 10 cycles including CALL"},
+    {"addr": "0x011", "name": "delay_20ms_up", "role": "delay", "params": "none", "returns": "W = 0", "notes": "16-bit count-up delay: cnt_hi:cnt_lo preset to 0xE6:0x10, incfsz until both roll over to 0"},
+    {"addr": "0x01A", "name": "start", "role": "init", "params": "", "returns": "", "notes": "option 0xDF, clrf GPIO, tris 0x38; falls into main"},
+    {"addr": "0x01F", "name": "main", "role": "main", "params": "", "returns": "never", "notes": "one heartbeat per iteration"}
+  ],
+  "tables": [],
+  "variables": [
+    {"addr": "0x07", "name": "ms_cnt", "role": "delay counter (milliseconds remaining)"},
+    {"addr": "0x08", "name": "inner", "role": "delay counter (1 ms inner loop)"},
+    {"addr": "0x09", "name": "cnt_lo", "role": "delay counter (count-up, low byte)"},
+    {"addr": "0x0A", "name": "cnt_hi", "role": "delay counter (count-up, high byte)"},
+    {"addr": "0x0B", "name": "rep", "role": "loop counter (4 x 200 ms pause)"}
+  ],
+  "io_setup": [
+    {"addr": "0x01B", "instr": "option", "value": "0xDF", "meaning": "/GPWU=1 (wake-up off), /GPPU=1 (pull-ups off), T0CS=0 (TMR0 internal clock, frees GP2 as I/O), T0SE=1, PSA=1 (prescaler to WDT), PS=111"},
+    {"addr": "0x01E", "instr": "tris", "value": "0x38", "meaning": "GP0, GP1, GP2 outputs; GP3, GP4, GP5 inputs"}
+  ],
+  "timing": [
+    {"call_site_or_routine": "0x002", "cycles": 1004, "exact": true, "notes": "delay_ms with W=1 including CALL and RETLW; general formula 1000*W + 4 incl. CALL (1000*W + 2 excl. CALL, 1000*W + 5 counting the movlw at the call site); W=0 -> 256004"},
+    {"call_site_or_routine": "0x021", "cycles": 50005, "exact": true, "notes": "movlw 50 at 0x020 + call delay_ms at 0x021 through return"},
+    {"call_site_or_routine": "0x007", "cycles": 997, "exact": true, "notes": "delay_1ms_core including CALL (995 without)"},
+    {"call_site_or_routine": "0x00D", "cycles": 10, "exact": true, "notes": "delay_10us including CALL (2) and RETLW (2)"},
+    {"call_site_or_routine": "0x011", "cycles": 19979, "exact": true, "notes": "delay_20ms_up including CALL (19977 without)"},
+    {"call_site_or_routine": "0x029", "cycles": 11, "exact": true, "notes": "GP2 sync pulse width: bsf GPIO,2 at 0x029 to bcf GPIO,2 at 0x02B (call delay_10us in between)"},
+    {"call_site_or_routine": "0x01F", "cycles": 1020047, "exact": true, "notes": "one full main-loop pass (one heartbeat), ~1.020 s"}
+  ],
+  "behaviors": [
+    "GP0 heartbeat: on 50 ms, off 100 ms, on 50 ms, then off for the rest of the beat",
+    "emits an 11 us high pulse on GP2 once per beat (scope sync)",
+    "800 ms pause implemented as 4 x delay_ms(200)",
+    "GP1 flashes for ~20 ms at the end of each beat",
+    "beat period ~1.02 s (~59 beats per minute)",
+    "delay_ms takes the millisecond count in W and is calibrated to exactly 1000 cycles (1 ms) per unit",
+    "OPTION clears T0CS so that GP2 (T0CKI) can be driven as an output"
+  ],
+  "edge_cases": [
+    "call depth reaches the 2-level hardware stack limit: main -> delay_ms -> delay_1ms_core",
+    "'goto $+1' (0x00D, 0x00E, 0x00F) is a 2-cycle NOP whose target is the next instruction, not a real branch",
+    "delay_ms with W=0 delays 256 ms (decfsz wraps)",
+    "delay_20ms_up counts UP with INCFSZ from a negative preset (0xE610) rather than down",
+    "__idlocs 0x1234 places 0x001,0x002,0x003,0x004 at ID locations 0x200-0x203 (outside program memory)",
+    "bsf/bcf on GPIO are read-modify-write; GP3-GP5 are inputs",
+    "no OSCCAL movlw at 0x1FF in this image (0x1FF is erased 0xFFF)"
+  ]
+}

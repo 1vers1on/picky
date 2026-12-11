@@ -1,0 +1,172 @@
+{
+  "description": "One-button LED dimmer: 8-bit software PWM on GP0 (11 cycles per step, ~354 Hz), button on GP1 (weak pull-up) sampled once per PWM period with edge detection; each press steps an 8-level brightness index through a gamma RETLW table (0,2,6,14,30,62,126,255), starting at level 4. The image deliberately embeds data that must not be disassembled as code: a raw 8-bit ASCII copyright banner right after the reset GOTO, a 6-word block of reserved opcodes jumped over inside init, a junk word after the gamma table, and a production metadata block of reserved/odd encodings plus blank 0xFFF words at 0x1F0-0x1FE just below the factory OSCCAL word.",
+  "clock_hz": 4000000,
+  "config": {
+    "word": "0xFFA",
+    "fosc": "IntRC",
+    "wdt": false,
+    "cp": false,
+    "mclre": true,
+    "idlocs": [
+      "0x4",
+      "0xD",
+      "0x2",
+      "0xA"
+    ]
+  },
+  "functions": [
+    {
+      "addr": "0x000",
+      "name": "reset",
+      "role": "init",
+      "params": "W = OSCCAL value from 0x1FF",
+      "returns": "",
+      "notes": "MOVWF OSCCAL; GOTO init (jumps over the banner data)"
+    },
+    {
+      "addr": "0x019",
+      "name": "gamma",
+      "role": "table",
+      "params": "W = level 0..7 (masked with ANDLW 7)",
+      "returns": "W = PWM duty",
+      "notes": "ADDWF PCL,F at 0x01A, 8 RETLW entries 0x01B-0x022"
+    },
+    {
+      "addr": "0x024",
+      "name": "check_button",
+      "role": "input",
+      "params": "none (reads GP1, flags.0)",
+      "returns": "W = 1 if brightness level changed, else 0",
+      "notes": "edge-detects a press on GP1 using flags.0; level = (level+1)&7; duty = gamma(level); stack depth 2"
+    },
+    {
+      "addr": "0x031",
+      "name": "init",
+      "role": "init",
+      "params": "",
+      "returns": "falls into pwm_loop",
+      "notes": "OPTION 0x9F, GPIO=0, TRIS 0x3E, GOTO 0x03D over the board-options data block, then level=4, duty=gamma(4)=30"
+    },
+    {
+      "addr": "0x043",
+      "name": "pwm_loop",
+      "role": "main",
+      "params": "",
+      "returns": "infinite loop",
+      "notes": "phase++; GP0 = (phase < duty); when phase wraps to 0 call check_button"
+    }
+  ],
+  "tables": [
+    {
+      "addr": "0x01B",
+      "kind": "retlw",
+      "entries": 8,
+      "notes": "gamma brightness table 0,2,6,14,30,62,126,255; indexed by W&7 via ADDWF PCL,F at 0x01A; word 0x023 (0x05A) after it is junk, not an entry"
+    }
+  ],
+  "data_regions": [
+    {
+      "addr": "0x002",
+      "end": "0x018",
+      "kind": "ascii",
+      "text": "(C)2026 PICky DIM v1.2",
+      "notes": "NUL-terminated (0x000 at 0x018); raw 8-bit ASCII words (DW), never executed and not readable by the firmware; uppercase letters decode as reserved 0x041-0x05F, lowercase as CLRF, digits/space as MOVWF"
+    },
+    {
+      "addr": "0x023",
+      "end": "0x023",
+      "kind": "junk",
+      "notes": "0x05A padding after the last RETLW of gamma (reserved encoding), unreachable"
+    },
+    {
+      "addr": "0x037",
+      "end": "0x03C",
+      "kind": "data",
+      "notes": "board options block 0x001, 0x005 (TRIS 5), 0x007 (TRIS 7), 0x008, 0x00F, 0x01F -- all reserved/invalid on 12C508A; jumped over by GOTO at 0x036"
+    },
+    {
+      "addr": "0x1F0",
+      "end": "0x1FE",
+      "kind": "data",
+      "notes": "production metadata: 0x010, 0x041, 0x05F, 0x003 (looks like SLEEP), 0x004 (looks like CLRWDT), 0xA00 (looks like GOTO 0x000), 0x9FF (looks like CALL 0x0FF), then 8 blank 0xFFF words; unreachable"
+    }
+  ],
+  "variables": [
+    {
+      "addr": "0x07",
+      "name": "phase",
+      "role": "PWM phase counter"
+    },
+    {
+      "addr": "0x08",
+      "name": "duty",
+      "role": "PWM duty cycle"
+    },
+    {
+      "addr": "0x09",
+      "name": "level",
+      "role": "brightness level index 0..7"
+    },
+    {
+      "addr": "0x0A",
+      "name": "flags",
+      "role": "flags: bit0 = button already held (edge detect)"
+    }
+  ],
+  "io_setup": [
+    {
+      "addr": "0x032",
+      "instr": "option",
+      "value": "0x9F",
+      "meaning": "/GPWU=1, /GPPU=0 weak pull-ups on (GP1 button), T0CS=0, T0SE=1, PSA=1 prescaler to WDT, PS=1:128 (WDT disabled in config)"
+    },
+    {
+      "addr": "0x035",
+      "instr": "tris",
+      "value": "0x3E",
+      "meaning": "GP0 output (LED), all others inputs"
+    }
+  ],
+  "timing": [
+    {
+      "call_site_or_routine": "0x043",
+      "cycles": 11,
+      "exact": true,
+      "notes": "one PWM step when phase != 0 (incf, movf, subwf, 4-cycle balanced skip pair, movf, btfss, goto)"
+    },
+    {
+      "call_site_or_routine": "0x043",
+      "cycles": 2825,
+      "exact": true,
+      "notes": "one full PWM period with the button released: 255*11 + 12 (wrap step incl. GOTO) + 8 (check_button released path incl. CALL+RETLW) ~ 354 Hz"
+    },
+    {
+      "call_site_or_routine": "0x019",
+      "cycles": 7,
+      "exact": true,
+      "notes": "gamma lookup incl. CALL+RETLW"
+    },
+    {
+      "call_site_or_routine": "0x024",
+      "cycles": 8,
+      "exact": true,
+      "notes": "check_button, button released path, incl. CALL+RETLW (new press path = 20 cycles)"
+    }
+  ],
+  "behaviors": [
+    "software PWM on GP0 at ~354 Hz, 256 phase steps",
+    "button on GP1 (active low, weak pull-up) sampled once per PWM period with edge detection (no repeat while held)",
+    "each press steps brightness through 8 gamma-corrected levels 0,2,6,14,30,62,126,255 and wraps back to off",
+    "starts at level 4 (duty 30)",
+    "contains an embedded ASCII copyright string '(C)2026 PICky DIM v1.2'"
+  ],
+  "edge_cases": [
+    "0x002-0x018 is ASCII text stored as raw DW words: must be shown as data/string, not as CLRF/MOVWF/reserved instructions",
+    "uppercase ASCII letters (0x041-0x05A) fall in the reserved CLRW-variant range 0x041-0x05F",
+    "0x037-0x03C contain reserved opcodes 0x001, 0x008, 0x00F, 0x01F and TRIS 5 / TRIS 7 (0x005, 0x007), which are invalid on the 12C508A (only TRIS 6 exists); reached by nothing because of GOTO at 0x036",
+    "0x023 junk word 0x05A sits right after a RETLW table: table length is exactly 8 (ANDLW 7)",
+    "0x1F0-0x1FE metadata includes words that decode as valid SLEEP, CLRWDT, GOTO 0x000 and CALL 0x0FF plus blank 0xFFF (XORLW 0xFF) words: none are reachable code",
+    "factory MOVLW 0x48 at 0x1FF directly follows the data block",
+    "__idlocs 0x4D2A -> ID words 0x200-0x203 = 0x4, 0xD, 0x2, 0xA"
+  ]
+}

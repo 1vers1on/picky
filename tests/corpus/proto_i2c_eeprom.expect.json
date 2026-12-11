@@ -1,0 +1,66 @@
+{
+  "description": "Boot counter stored in a 24LC01-style I2C EEPROM, using a bit-banged I2C master on GP0 (SDA) and GP1 (SCL) with open-drain emulation: the GPIO latches are held at 0 and the lines are released/driven by changing TRIS bits, with a RAM shadow of the write-only TRIS register. Runs once per reset: random-reads EEPROM address 0x00 (START, 0xA0, address, repeated START, 0xA1, read byte with NACK, STOP), increments the value, byte-writes it back (0xA0, 0x00, data, STOP), ACK-polls the EEPROM until its internal write cycle is finished, then blinks the GP2 LED ((count & 7) + 1) times (200 ms on / 200 ms off) and executes SLEEP forever. If the EEPROM does not acknowledge its address the LED is switched on solid and the program hangs. 4 MHz crystal (XT), MCLR enabled, so there is no OSCCAL write at address 0.",
+  "clock_hz": 4000000,
+  "functions": [
+    {"addr": "0x000", "name": "reset", "role": "init", "params": "", "returns": "", "notes": "single 'goto main' (0x047); no movwf OSCCAL because the oscillator is XT"},
+    {"addr": "0x001", "name": "sda_hi", "role": "i2c_bit", "params": "none", "returns": "W = 0", "notes": "release SDA: bsf tris_shadow,0 then tail-jumps to set_tris"},
+    {"addr": "0x003", "name": "sda_lo", "role": "i2c_bit", "params": "none", "returns": "W = 0", "notes": "bcf GPIO,0 (re-clear latch) + bcf tris_shadow,0, tail-jumps to set_tris"},
+    {"addr": "0x006", "name": "scl_lo", "role": "i2c_bit", "params": "none", "returns": "W = 0", "notes": "bcf GPIO,1 + bcf tris_shadow,1, falls through into set_tris"},
+    {"addr": "0x008", "name": "set_tris", "role": "io", "params": "tris_shadow", "returns": "W = 0", "notes": "movf tris_shadow,W; tris GPIO; retlw 0 -- shared tail of sda_hi/sda_lo/scl_lo"},
+    {"addr": "0x00B", "name": "scl_hi", "role": "i2c_bit", "params": "none", "returns": "W = 0", "notes": "release SCL and wait until SCL reads high (clock stretching support, loop at 0x00E)"},
+    {"addr": "0x011", "name": "i2c_start", "role": "i2c_start", "params": "none", "returns": "W = 0", "notes": "SDA high, SCL high, SDA low, SCL low; also used as repeated START"},
+    {"addr": "0x016", "name": "i2c_stop", "role": "i2c_stop", "params": "none", "returns": "W = 0", "notes": "SDA low, SCL high, SDA high"},
+    {"addr": "0x01A", "name": "i2c_tx", "role": "i2c_write_byte", "params": "W = byte to send", "returns": "flags.0 (NACK) = 1 if the slave did not acknowledge; W = 0", "notes": "MSB first via RLF i2c_dat into carry; 9th clock samples SDA for ACK"},
+    {"addr": "0x02D", "name": "i2c_rx", "role": "i2c_read_byte", "params": "flags.1 (DO_ACK): 1 = send ACK, 0 = send NACK", "returns": "i2c_dat (0x09) = byte read; W = 0", "notes": "samples SDA after each SCL rise, shifts into i2c_dat with RLF"},
+    {"addr": "0x03E", "name": "delay_ms", "role": "delay", "params": "W = milliseconds", "returns": "W = 0", "notes": "1000 cycles per ms; 1000*N+4 cycles incl. CALL"},
+    {"addr": "0x047", "name": "main", "role": "main", "params": "", "returns": "never (ends in SLEEP loop at 0x078 or hang at 0x07C)", "notes": "EEPROM random read, increment, byte write, ACK polling (0x066), blink loop (0x070)"},
+    {"addr": "0x07A", "name": "no_eeprom", "role": "error handler", "params": "", "returns": "never", "notes": "STOP, LED on, 'goto $' hang at 0x07C"}
+  ],
+  "tables": [],
+  "variables": [
+    {"addr": "0x07", "name": "tris_shadow", "role": "shadow copy of write-only TRIS register (open-drain emulation)"},
+    {"addr": "0x08", "name": "flags", "role": "flags: bit0 = NACK received, bit1 = send ACK after read"},
+    {"addr": "0x09", "name": "i2c_dat", "role": "I2C shift register (byte in/out)"},
+    {"addr": "0x0A", "name": "i2c_cnt", "role": "I2C bit counter"},
+    {"addr": "0x0B", "name": "boot_cnt", "role": "boot counter value read from / written to EEPROM"},
+    {"addr": "0x0C", "name": "blink_cnt", "role": "LED blink counter"},
+    {"addr": "0x0D", "name": "ms_cnt", "role": "delay_ms outer counter"},
+    {"addr": "0x0E", "name": "ms_inner", "role": "delay_ms inner counter"}
+  ],
+  "io_setup": [
+    {"addr": "0x048", "instr": "option", "value": "0xDF", "meaning": "wake-up on pin change off, pull-ups off, T0CS=0 (GP2 usable as LED output), PSA=1, PS=111"},
+    {"addr": "0x04C", "instr": "tris", "value": "0xFB", "meaning": "initial: GP2 (LED) output, GP0/SDA and GP1/SCL released (inputs, bus pulled high), GP3-GP5 inputs; GPIO latches cleared first (0x049)"}
+  ],
+  "timing": [
+    {"call_site_or_routine": "0x050", "cycles": 305, "exact": false, "notes": "call i2c_tx (0xA0, ACKed) incl. CALL/RETLW; 305..313 cycles depending on data (sda_lo is one cycle longer than sda_hi); ~34 us per bit -> SCL about 29 kHz"},
+    {"call_site_or_routine": "0x04E", "cycles": 40, "exact": true, "notes": "call i2c_start incl. CALL/RETLW, bus idle, no clock stretching"},
+    {"call_site_or_routine": "0x059", "cycles": 234, "exact": false, "notes": "call i2c_rx with NACK, incl. CALL/RETLW (depends on data/ACK)"},
+    {"call_site_or_routine": "0x05A", "cycles": 32, "exact": true, "notes": "call i2c_stop incl. CALL/RETLW"},
+    {"call_site_or_routine": "0x072", "cycles": 200004, "exact": true, "notes": "call delay_ms(200) incl. CALL/RETLW (200005 with the movlw)"},
+    {"call_site_or_routine": "0x070", "cycles": 400015, "exact": true, "notes": "one blink loop iteration: 200 ms on + 200 ms off (+15 cycles overhead)"},
+    {"call_site_or_routine": "0x066", "cycles": 349, "exact": false, "notes": "one ACK-poll attempt (START + control byte + NACK test); repeated until the EEPROM write cycle (~5 ms typ.) completes"}
+  ],
+  "behaviors": [
+    "bit-banged I2C master: SDA on GP0, SCL on GP1",
+    "open-drain emulation by toggling TRIS bits with the output latches held low; a RAM shadow of TRIS is kept because TRIS is write-only",
+    "SDA/SCL latch bits are cleared again before every drive-low because BSF/BCF on GPIO (read-modify-write) can set them",
+    "supports clock stretching: waits for SCL to actually read high after releasing it",
+    "reads EEPROM address 0x00 with a random read: START, 0xA0, 0x00, repeated START, 0xA1, read with NACK, STOP",
+    "increments the value and writes it back with a byte write (0xA0, 0x00, data, STOP): a power-on/boot counter",
+    "acknowledge polling: repeats START + 0xA0 until the EEPROM ACKs, i.e. waits for the internal write cycle",
+    "blinks the LED on GP2 ((count AND 7) + 1) times, 200 ms on / 200 ms off",
+    "enters SLEEP after blinking; no wake-up source enabled (WDT off, GPWU off) so it only restarts on MCLR or power cycle",
+    "if the EEPROM does not acknowledge its control byte: STOP, LED permanently on, infinite loop"
+  ],
+  "edge_cases": [
+    "no 'movwf OSCCAL' at 0x000 (XT oscillator config 0xFF9); the first instruction is a GOTO",
+    "routines share tails: sda_hi/sda_lo 'goto set_tris', scl_lo falls through into set_tris (0x008) -- set_tris is both a function entry and the tail of others",
+    "'btfss STATUS,C / call sda_lo / btfsc STATUS,C / call sda_hi' (0x01E-0x021): conditional CALLs; the callees preserve carry",
+    "carry used as a 1-bit temporary in i2c_rx (bcf C / btfsc GPIO,0 / bsf C / rlf)",
+    "stack depth is exactly 2: main -> i2c_* -> sda_*/scl_* ; the bus primitives are deliberately called only from level 1",
+    "SLEEP at 0x078 followed by 'goto done' (0x079) back to the SLEEP",
+    "'goto $' self-loop at 0x07C",
+    "__idlocs 0x0C01 emits ID words 0x0000,0x000C,0x0000,0x0001 at 0x200-0x203 (outside program memory)",
+    "the runtime 'tris GPIO' instructions at 0x009 and 0x00D load a non-constant value (movf tris_shadow,W from RAM 0x07): bit0/bit1 = 0 drives SDA/SCL low, 1 releases them"
+  ]
+}

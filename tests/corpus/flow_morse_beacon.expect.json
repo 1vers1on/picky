@@ -1,0 +1,195 @@
+{
+  "description": "Repeating Morse-code beacon that sends \"CQ CQ DE PIC K\" on a keying LED (GP0) with a 1 kHz sidetone on a piezo (GP1), then pauses and repeats. Runs from a 4 MHz crystal (XT oscillator), so the program starts with a plain GOTO at 0x000 (no movwf OSCCAL) and GP4/GP5 are unavailable. A jumper on GP3 (weak pull-up) read once at power-up selects 12 WPM (100 ms dit, open) or 20 WPM (60 ms dit, fitted). The message is a zero-terminated RETLW string table read with an index variable; each letter is range-checked ('A'..'Z'), converted to an index and looked up in a 26-entry RETLW Morse pattern table whose bytes hold elements MSB-first (0 = dit, 1 = dah) followed by a 1 end-marker bit. Standard Morse spacing: 1 unit between elements, 3 between letters, 7 between words, 33 units after the message.",
+  "clock_hz": 4000000,
+  "functions": [
+    {
+      "addr": "0x000",
+      "name": "reset",
+      "role": "init",
+      "params": "",
+      "returns": "",
+      "notes": "goto init (0x04D); no OSCCAL store because XT crystal mode"
+    },
+    {
+      "addr": "0x001",
+      "name": "msg_table",
+      "role": "table",
+      "params": "W = character index (unmasked)",
+      "returns": "W = ASCII character, 0 = end of string",
+      "notes": "addwf PCL,F followed by dt \"CQ CQ DE PIC K\",0"
+    },
+    {
+      "addr": "0x011",
+      "name": "morse_table",
+      "role": "table",
+      "params": "W = letter index 0..25",
+      "returns": "W = Morse pattern (elements MSB first, 1=dah, terminated by a 1 marker bit)",
+      "notes": "26 RETLW entries A..Z"
+    },
+    {
+      "addr": "0x02C",
+      "name": "delay_ms",
+      "role": "delay",
+      "params": "W = milliseconds",
+      "returns": "W = 0",
+      "notes": "1000*W+2 cycles excluding CALL"
+    },
+    {
+      "addr": "0x035",
+      "name": "key_units",
+      "role": "tone/keying",
+      "params": "W = element length in units (1 = dit, 3 = dah)",
+      "returns": "W = 0",
+      "notes": "LED on GP0 on, toggles piezo GP1 every 500 cycles (1 kHz) for W*unit_halves half periods, keys off, then loads W=1 and FALLS THROUGH into gap_units (1 unit inter-element space)"
+    },
+    {
+      "addr": "0x047",
+      "name": "gap_units",
+      "role": "delay",
+      "params": "W = number of silent units",
+      "returns": "W = 0",
+      "notes": "calls delay_ms(unit_ms) W times; also the fall-through tail of key_units"
+    },
+    {
+      "addr": "0x04D",
+      "name": "init",
+      "role": "init",
+      "params": "",
+      "returns": "",
+      "notes": "GPIO=0, OPTION=0xBF, TRIS=0x3C, sets unit_ms/unit_halves to 100/200 or 60/120 depending on GP3 jumper; falls into restart"
+    },
+    {
+      "addr": "0x05C",
+      "name": "restart",
+      "role": "main",
+      "params": "",
+      "returns": "",
+      "notes": "main loop: msg_idx=0; next_char (0x05D): fetch char, end -> msg_end (0x085), space -> word_space (0x082), letter -> range check, morse_table, elem_loop (0x074) shifting out elements, char_done (0x07F); msg_end pauses 30 units then goto restart"
+    }
+  ],
+  "tables": [
+    {
+      "addr": "0x002",
+      "kind": "retlw",
+      "entries": 15,
+      "notes": "ASCII string \"CQ CQ DE PIC K\" + 0 terminator; indexed by msg_idx via addwf PCL,F at 0x001 (no andlw mask); called from 0x05E"
+    },
+    {
+      "addr": "0x012",
+      "kind": "retlw",
+      "entries": 26,
+      "notes": "Morse patterns for 'A'..'Z'; indexed by (ch - 'A') via addwf PCL,F at 0x011; index range-checked at 0x068-0x070 before the call at 0x072"
+    }
+  ],
+  "variables": [
+    {
+      "addr": "0x07",
+      "name": "msg_idx",
+      "role": "index into message string table"
+    },
+    {
+      "addr": "0x08",
+      "name": "ch",
+      "role": "current character"
+    },
+    {
+      "addr": "0x09",
+      "name": "code",
+      "role": "Morse pattern shift register (also temp letter index)"
+    },
+    {
+      "addr": "0x0A",
+      "name": "units",
+      "role": "unit counter for key_units/gap_units"
+    },
+    {
+      "addr": "0x0B",
+      "name": "halves",
+      "role": "tone half-period counter"
+    },
+    {
+      "addr": "0x0C",
+      "name": "dcnt",
+      "role": "inner delay counter"
+    },
+    {
+      "addr": "0x0D",
+      "name": "dms",
+      "role": "millisecond counter for delay_ms"
+    },
+    {
+      "addr": "0x0E",
+      "name": "unit_ms",
+      "role": "config: dit length in ms (100 or 60)"
+    },
+    {
+      "addr": "0x0F",
+      "name": "unit_halves",
+      "role": "config: tone half periods per dit (200 or 120)"
+    }
+  ],
+  "io_setup": [
+    {
+      "addr": "0x04F",
+      "instr": "option",
+      "value": "0xBF",
+      "meaning": "wake-up disabled, weak pull-ups ON (GP3 jumper), T0CS=1 (TMR0 unused), prescaler to WDT 1:128"
+    },
+    {
+      "addr": "0x051",
+      "instr": "tris",
+      "value": "0x3C",
+      "meaning": "GP0 (LED) and GP1 (piezo) outputs; GP2, GP3 (and osc pins GP4/GP5) inputs"
+    }
+  ],
+  "timing": [
+    {
+      "call_site_or_routine": "0x02C",
+      "cycles": 100004,
+      "exact": true,
+      "notes": "call delay_ms with W=100 including CALL and RETLW (1000*W+4)"
+    },
+    {
+      "call_site_or_routine": "0x039",
+      "cycles": 500,
+      "exact": true,
+      "notes": "tone loop half period: 4 + (3*164-1) + 2 (goto $+1) + 3 = 500 cycles -> 1 kHz square wave on GP1"
+    },
+    {
+      "call_site_or_routine": "0x035",
+      "cycles": 200020,
+      "exact": true,
+      "notes": "call key_units with W=1 at 12 WPM (unit_halves=200, unit_ms=100) including CALL/RETLW: 100 ms tone + 1 unit (100 ms) fall-through gap"
+    },
+    {
+      "call_site_or_routine": "0x047",
+      "cycles": 100012,
+      "exact": true,
+      "notes": "call gap_units with W=1 at 12 WPM including CALL/RETLW"
+    },
+    {
+      "call_site_or_routine": "0x05C",
+      "cycles": 100004,
+      "exact": false,
+      "notes": "dit (LED on-time) measured in simulation = 100004 cycles at 12 WPM, 60004 cycles at 20 WPM; dah = 3 units"
+    }
+  ],
+  "behaviors": [
+    "sends the Morse message \"CQ CQ DE PIC K\" repeatedly",
+    "GP0 is the keying LED, GP1 carries a 1 kHz square-wave sidetone while keyed",
+    "GP3 jumper sampled once at startup: open = 12 WPM (100 ms dit), to ground = 20 WPM (60 ms dit)",
+    "Morse spacing: 1 unit between elements, 3 between letters, 7 between words, 33 units before the message repeats",
+    "characters outside 'A'..'Z' (other than space) are skipped by a range check",
+    "Morse pattern bytes are decoded by shifting left until only the 0x80 end marker remains",
+    "runs on an external 4 MHz crystal (XT) so OSCCAL is not written"
+  ],
+  "edge_cases": [
+    "program starts with goto at 0x000 instead of movwf OSCCAL; no movlw at 0x1FF in the image",
+    "msg_table at 0x001 has no andlw guard: safety relies on the 0 terminator at 0x010",
+    "key_units (0x035) falls through into gap_units (0x047); gap_units is also called directly from 0x080, 0x083, 0x086 -- function boundary detection must handle the shared tail",
+    "subwf ch,W / btfss STATUS,C and subwf code,W / btfsc STATUS,C implement unsigned range checks (<'A' and >=26)",
+    "bcf STATUS,C before rlf code,F is required so the end marker detection works (rlf rotates through carry)",
+    "goto $+1 at 0x03F is a 2-cycle NOP",
+    "string table entries (0x002-0x010) are printable ASCII and should be rendered as characters"
+  ]
+}

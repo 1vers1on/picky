@@ -1,0 +1,175 @@
+{
+  "description": "Low-power push-button counter that lives in SLEEP. The watchdog is enabled in the config word with the prescaler assigned to it (1:128, ~2.3 s), and wake-on-pin-change plus weak pull-ups are enabled in OPTION. Because every wake-up from SLEEP is a reset on the 12C508A, the code at 0x006 decodes STATUS (GPWUF, /TO, /PD) to tell a button wake-up, a power-on reset, a WDT wake-up from SLEEP and a WDT reset while running apart. Power-on clears the counters and does a 200 ms lamp test. A button wake-up is debounced, increments a 1..5 press counter, flashes the green LED (GP2) that many times, and stays awake in a CLRWDT main loop counting further presses until 5 s with no press. Every 4th WDT wake-up blips the red LED (GP4) for 10 ms. A WDT reset while awake flashes the red LED 5 times and re-initialises. Before SLEEP the outputs are cleared and GPIO is read to latch the pin levels for wake-on-change.",
+  "clock_hz": 4000000,
+  "functions": [
+    {
+      "addr": "0x000",
+      "name": "reset_dispatch",
+      "role": "init",
+      "params": "W = OSCCAL; STATUS reset-cause bits",
+      "returns": "",
+      "notes": "movwf OSCCAL, option 0x0F, clrf GPIO, tris 0x0B, then STATUS decode at 0x006-0x00C: GPWUF -> wake_pin, /TO=1 -> power_on, /TO=0&/PD=0 -> wake_wdt, /TO=0&/PD=1 -> wdt_crash"
+    },
+    {
+      "addr": "0x00D",
+      "name": "delay_ms",
+      "role": "delay",
+      "params": "W = milliseconds (0 = 256)",
+      "returns": "W = 0",
+      "notes": "CLRWDT every ms; 1001 cycles per ms"
+    },
+    {
+      "addr": "0x017",
+      "name": "flash_green",
+      "role": "led",
+      "params": "W = number of flashes",
+      "returns": "W = 0",
+      "notes": "GP2 on 150 ms / off 150 ms per flash; calls delay_ms (call depth 2 when called from main code)"
+    },
+    {
+      "addr": "0x021",
+      "name": "wdt_crash",
+      "role": "error-handler",
+      "params": "",
+      "returns": "",
+      "notes": "WDT reset while awake: 5 red flashes (50 ms/50 ms) then FALLS THROUGH into power_on"
+    },
+    {
+      "addr": "0x02B",
+      "name": "power_on",
+      "role": "init",
+      "params": "",
+      "returns": "",
+      "notes": "clear press_count and beat_cnt, both LEDs on 200 ms, goto go_sleep"
+    },
+    {
+      "addr": "0x032",
+      "name": "wake_wdt",
+      "role": "isr-like",
+      "params": "",
+      "returns": "",
+      "notes": "periodic WDT wake: beat_cnt++, every 4th wake 10 ms red blip; goto go_sleep"
+    },
+    {
+      "addr": "0x03B",
+      "name": "wake_pin",
+      "role": "isr-like",
+      "params": "",
+      "returns": "",
+      "notes": "bcf STATUS,GPWUF then goto btn_down (0x047)"
+    },
+    {
+      "addr": "0x03D",
+      "name": "active_mode",
+      "role": "main",
+      "params": "",
+      "returns": "",
+      "notes": "CLRWDT main loop at 0x03F polling GP3, 50 x 100 ms inactivity timeout -> go_sleep; btn_down at 0x047 (debounce, count, flash), wait_rel at 0x053"
+    },
+    {
+      "addr": "0x059",
+      "name": "go_sleep",
+      "role": "power",
+      "params": "",
+      "returns": "never (wake-up resets the chip)",
+      "notes": "clrf GPIO, movf GPIO,W (latch pins for wake-on-change), sleep at 0x05B; goto go_sleep at 0x05C is defensive and normally unreachable"
+    }
+  ],
+  "tables": [],
+  "variables": [
+    {
+      "addr": "0x07",
+      "name": "ms_cnt",
+      "role": "delay counter (milliseconds)"
+    },
+    {
+      "addr": "0x08",
+      "name": "dly",
+      "role": "delay counter (inner)"
+    },
+    {
+      "addr": "0x09",
+      "name": "fl_cnt",
+      "role": "flash loop counter"
+    },
+    {
+      "addr": "0x0A",
+      "name": "press_count",
+      "role": "button press counter 1..5, persists across SLEEP/wake resets"
+    },
+    {
+      "addr": "0x0B",
+      "name": "beat_cnt",
+      "role": "WDT wake-up counter, persists across SLEEP/wake resets"
+    },
+    {
+      "addr": "0x0C",
+      "name": "idle_cnt",
+      "role": "inactivity timeout counter (x 100 ms)"
+    }
+  ],
+  "io_setup": [
+    {
+      "addr": "0x002",
+      "instr": "option",
+      "value": "0x0F",
+      "meaning": "/GPWU=0 (wake-up on pin change ENABLED), /GPPU=0 (weak pull-ups ON), T0CS=0, T0SE=0, PSA=1 (prescaler assigned to WDT), PS=111 (WDT 1:128 ~ 2.3 s nominal)"
+    },
+    {
+      "addr": "0x005",
+      "instr": "tris",
+      "value": "0x0B",
+      "meaning": "GP0, GP1, GP3 inputs (GP3 = button; GP0/GP1 held by pull-ups); GP2, GP4, GP5 outputs (GP2 green LED, GP4 red LED, GP5 unused driven low)"
+    }
+  ],
+  "timing": [
+    {
+      "call_site_or_routine": "0x00D",
+      "cycles": 1005,
+      "exact": true,
+      "notes": "delay_ms(W=1) including CALL; formula 1001*W + 4 incl. CALL (1001*W + 2 without); e.g. W=20 -> 20024"
+    },
+    {
+      "call_site_or_routine": "0x017",
+      "cycles": 300319,
+      "exact": true,
+      "notes": "flash_green(W=1) including CALL; formula 300315*W + 4 incl. CALL (W=3 -> 900949)"
+    },
+    {
+      "call_site_or_routine": "0x03D",
+      "cycles": 5005555,
+      "exact": true,
+      "notes": "active-mode inactivity timeout: from active_mode entry (0x03D) to the SLEEP at 0x05B with the button released throughout = 2 + 49*100111 + 100110 + goto/clrf/movf 4 (each pass: clrwdt, btfss skip, movlw, call delay_ms(100)=100104, decfsz, goto) ~= 5.0 s"
+    },
+    {
+      "call_site_or_routine": "0x05B",
+      "cycles": 2300000,
+      "exact": false,
+      "notes": "WDT wake-up interval from SLEEP: nominal 18 ms * 128 postscaler ~= 2.3 s (RC-based, varies with voltage/temperature); heartbeat blip every 4th wake ~9.2 s"
+    }
+  ],
+  "behaviors": [
+    "watchdog enabled in config (0xFEE) with prescaler assigned to the WDT, 1:128 (~2.3 s)",
+    "enables wake-up on pin change (/GPWU=0) and weak pull-ups (/GPPU=0) in OPTION",
+    "re-programs OPTION and TRIS on every reset because wake-up from SLEEP is a reset",
+    "decodes the reset cause from STATUS: GPWUF = button wake, /TO=1 = power-on, /TO=0 & /PD=0 = WDT wake from SLEEP, /TO=0 & /PD=1 = WDT reset while running (crash)",
+    "STATUS is examined before any CLRWDT (CLRWDT would set /TO and /PD)",
+    "power-on: clears counters, lamp test both LEDs 200 ms, then SLEEP",
+    "button wake: clears GPWUF, debounces 20 ms, increments press counter 1..5 (6 wraps to 1), flashes GP2 that many times (150 ms on/off)",
+    "stays awake up to 5 s after the last press, kicking the watchdog with CLRWDT in the main loop and while the button is held",
+    "every 4th WDT wake-up blinks GP4 for 10 ms as a heartbeat (~9 s)",
+    "WDT reset while awake: flashes GP4 5 times (50 ms on/off) as an error indication, then re-initialises",
+    "before SLEEP: turns LEDs off and reads GPIO to arm the wake-on-change latch"
+  ],
+  "edge_cases": [
+    "SLEEP at 0x05B never returns: wake-up restarts at the reset vector, so goto go_sleep at 0x05C is unreachable in practice",
+    "wdt_crash (0x021-0x02A) falls through into power_on (0x02B) without a branch",
+    "RAM variables press_count (0x0A) and beat_cnt (0x0B) are intentionally NOT cleared on wake-up resets, only on power-on",
+    "bcf STATUS,7 at 0x03B clears GPWUF (STATUS bit 7), not a carry/zero flag",
+    "btfsc STATUS,4 / btfss STATUS,3 test /TO and /PD (inverted-sense bits)",
+    "call depth 2: btn_down -> flash_green -> delay_ms",
+    "press counter wrap idiom at 0x04C-0x050: xorwf with 6 (W only), movlw 1 (does not affect Z), btfsc Z, movwf",
+    "CLRWDT appears inside the delay loop (0x00E) as well as in the main/wait loops (0x03F, 0x053)",
+    "no OSCCAL movlw at 0x1FF in this image"
+  ]
+}

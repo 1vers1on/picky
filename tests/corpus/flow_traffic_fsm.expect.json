@@ -1,0 +1,173 @@
+{
+  "description": "Pelican-crossing traffic light controller implemented as a 5-state machine. Car lamps on GP0 (red), GP1 (amber), GP2 (green); pedestrian lamps on GP4 (red) and GP5 (green); pedestrian request button on GP3 (active low, pull-up). A ~50 ms tick is derived by polling TMR0 (1:256 prescaler) until it reaches 195 and then clearing it. Each tick the button is latched into a flag, the state countdown timer is decremented, and the state number (masked with andlw 0x07) dispatches through an 8-slot computed-GOTO table. Slots 5-7 are invalid states that go to a fault handler which forces all-red and restarts at state 4. State durations come from a separate RETLW table indexed by state. Sequence: red+amber 1 s -> car green (min 10 s, waits for a request) -> amber 3 s -> pedestrian walk 5 s -> pedestrian green flashing 3 s -> red+amber 1 s -> green.",
+  "clock_hz": 4000000,
+  "functions": [
+    {
+      "addr": "0x000",
+      "name": "reset",
+      "role": "init",
+      "params": "W = OSCCAL",
+      "returns": "",
+      "notes": "movwf OSCCAL; goto init (0x012)"
+    },
+    {
+      "addr": "0x002",
+      "name": "state_time",
+      "role": "table",
+      "params": "W = state number (andlw 0x07)",
+      "returns": "W = state duration in 50 ms ticks",
+      "notes": "RETLW table 200,60,100,60,20,0,0,0"
+    },
+    {
+      "addr": "0x00C",
+      "name": "wait_tick",
+      "role": "delay",
+      "params": "",
+      "returns": "W = 0",
+      "notes": "polls TMR0 >= 195 via subwf TMR0,W / btfss STATUS,C, then clrf TMR0; ~50 ms timebase"
+    },
+    {
+      "addr": "0x012",
+      "name": "init",
+      "role": "init",
+      "params": "",
+      "returns": "",
+      "notes": "GPIO=0x11 (car red + ped red), OPTION=0x87, TRIS=0x08, clear flags and TMR0, then goto goto_state with W=4"
+    },
+    {
+      "addr": "0x01C",
+      "name": "main_loop",
+      "role": "main",
+      "params": "",
+      "returns": "",
+      "notes": "per-tick loop: wait_tick, latch button, decrement timer if nonzero, computed-goto dispatch on state at 0x022-0x02C"
+    },
+    {
+      "addr": "0x02D",
+      "name": "goto_state",
+      "role": "state_transition",
+      "params": "W = new state (entered by GOTO, not CALL)",
+      "returns": "",
+      "notes": "state=W; timer=state_time(W); goto main_loop"
+    },
+    {
+      "addr": "0x031",
+      "name": "st_car_green",
+      "role": "state_handler",
+      "params": "",
+      "returns": "",
+      "notes": "state 0: GPIO=0x14; when timer==0 and request flag set -> state 1"
+    },
+    {
+      "addr": "0x03A",
+      "name": "st_car_amber",
+      "role": "state_handler",
+      "params": "",
+      "returns": "",
+      "notes": "state 1: GPIO=0x12; timer==0 -> state 2"
+    },
+    {
+      "addr": "0x041",
+      "name": "st_ped_walk",
+      "role": "state_handler",
+      "params": "",
+      "returns": "",
+      "notes": "state 2: GPIO=0x21, clears request flag; timer==0 -> state 3"
+    },
+    {
+      "addr": "0x049",
+      "name": "st_ped_flash",
+      "role": "state_handler",
+      "params": "",
+      "returns": "",
+      "notes": "state 3: GPIO=0x01 or 0x21 depending on timer bit 2 (flash); timer==0 -> state 4"
+    },
+    {
+      "addr": "0x052",
+      "name": "st_car_redamber",
+      "role": "state_handler",
+      "params": "",
+      "returns": "",
+      "notes": "state 4: GPIO=0x13; timer==0 -> state 0"
+    },
+    {
+      "addr": "0x059",
+      "name": "st_fault",
+      "role": "error_handler",
+      "params": "",
+      "returns": "",
+      "notes": "states 5..7: GPIO=0x11 (all red), goto goto_state with W=4"
+    }
+  ],
+  "tables": [
+    {
+      "addr": "0x004",
+      "kind": "retlw",
+      "entries": 8,
+      "notes": "state durations in ticks; indexed by W via addwf PCL,F at 0x003 after andlw 0x07 at 0x002"
+    },
+    {
+      "addr": "0x025",
+      "kind": "goto",
+      "entries": 8,
+      "notes": "state dispatch jump table; indexed by state via addwf PCL,F at 0x024 after andlw 0x07 at 0x023; targets 0x031,0x03A,0x041,0x049,0x052,0x059,0x059,0x059 (last three duplicate = invalid states)"
+    }
+  ],
+  "variables": [
+    {
+      "addr": "0x07",
+      "name": "state",
+      "role": "state (FSM state number)"
+    },
+    {
+      "addr": "0x08",
+      "name": "timer",
+      "role": "countdown timer in 50 ms ticks"
+    },
+    {
+      "addr": "0x09",
+      "name": "flags",
+      "role": "flags (bit0 = pedestrian request latched)"
+    }
+  ],
+  "io_setup": [
+    {
+      "addr": "0x015",
+      "instr": "option",
+      "value": "0x87",
+      "meaning": "wake-up disabled, weak pull-ups ON, T0CS=0 internal clock (GP2 usable as output), prescaler assigned to TMR0 at 1:256"
+    },
+    {
+      "addr": "0x017",
+      "instr": "tris",
+      "value": "0x08",
+      "meaning": "GP3 input (button); GP0,GP1,GP2,GP4,GP5 outputs (lamps)"
+    }
+  ],
+  "timing": [
+    {
+      "call_site_or_routine": "0x01C",
+      "cycles": 49927,
+      "exact": false,
+      "notes": "one main_loop pass / tick period measured in simulation as 49926-49928 cycles (~49.93 ms): 195 TMR0 counts * 256 us after clrf TMR0, plus polling granularity; TMR0-based so not cycle-exact"
+    }
+  ],
+  "behaviors": [
+    "traffic light / pedestrian crossing state machine with 5 valid states",
+    "derives a ~50 ms tick by polling TMR0 (prescaler 1:256) against 195 and clearing it",
+    "pedestrian button on GP3 (active low) is latched into flags bit0 and only acted on after the 10 s minimum green",
+    "pedestrian green flashes at ~2.5 Hz (toggle every 4 ticks = 200 ms) using bit 2 of the countdown timer",
+    "invalid state values 5..7 are caught by the masked jump table and recover to state 4 with all lamps red",
+    "lamp outputs are written as whole-port values (movwf GPIO), not bit operations",
+    "power-up sequence: red+amber for 1 s, then car green",
+    "state durations (ticks of ~50 ms): green min 200 (~10 s), amber 60 (~3 s), walk 100 (~5 s), flash 60 (~3 s), red+amber 20 (~1 s)"
+  ],
+  "edge_cases": [
+    "computed GOTO table at 0x025-0x02C is inline in main_loop directly after addwf PCL,F; the instruction after the table (0x02D) is a separate GOTO-entered routine, not table entry #9",
+    "three table slots (0x02A-0x02C) jump to the same target 0x059",
+    "goto_state (0x02D) is never CALLed; it is entered with GOTO from 7 places with a state number in W, and itself CALLs state_time",
+    "two tables are indexed by the same variable: a RETLW table (0x004) reached by CALL and a GOTO table (0x025) inline",
+    "init (0x012) ends by jumping to goto_state, so the first state is set before main_loop ever runs",
+    "subwf TMR0,W is a compare (W = TMR0 - 195, C = no borrow), not a write to TMR0"
+  ]
+}

@@ -1,0 +1,83 @@
+Disassembly of build/blinker.hex  --  PICky 1.0.0
+Device : PIC12C508A  (512 words program memory, 25 bytes RAM, 2-level stack)
+Clock  : 4 MHz (1 us per instruction cycle)
+Input  : PICky built-in assembler; 46 programmed words
+
+Configuration word 0xFEA:
+  FOSC   _IntRC_OSC   internal 4 MHz RC oscillator (GP4/GP5 are I/O)
+  WDTE   _WDT_OFF     watchdog timer disabled
+  CP     _CP_OFF      code protection off
+  MCLRE  _MCLRE_OFF   GP3/MCLR is a digital input; MCLR tied to VDD internally
+
+Program overview:
+  7 natural loop(s) verified by dominance in the recovered control-flow graph.
+  1 decoded I/O configuration write(s); GPIO read at 0 site(s), written at 5 site(s).
+  1 straight-line loop(s) have a proved fixed cycle period.
+  Resources: 46/512 program words programmed (9%), 5/25 RAM bytes accessed; deepest call chain 1/2 levels: start -> delay_49988cy_024.
+
+Routines:
+  0x000 start                  main
+  0x017 delay_500019cy_017     software delay; called from 1 site(s)
+  0x024 delay_49988cy_024      software delay; called from 2 site(s)
+
+RAM variables:
+  0x07 counter_07             zero-terminating loop counter
+  0x08 counter_08             zero-terminating loop counter
+  0x09 counter_09             zero-terminating loop counter
+  0x0A gpio_shadow            GPIO output shadow/copy source
+  0x0B counter_0B             zero-terminating loop counter
+
+Structure: 46 reachable words, 0 speculative words, 26 basic blocks, 7 back-edge loop candidates.
+
+0x000 start: main
+
+0x017 delay_500019cy_017: software delay
+  Exact delay: 500019 cycles (500.019 ms); includes RETLW, excludes caller's 2-cycle CALL. Assumes no reset.
+  May write RAM (including calls): counter_07, counter_08, counter_09
+  May change: W
+  Literals at recovered RETLW exits: W = 0x00
+
+0x024 delay_49988cy_024: software delay
+  Exact delay: 49988 cycles (49.988 ms); includes RETLW, excludes caller's 2-cycle CALL. Assumes no reset.
+  May write RAM (including calls): counter_07, counter_08
+  May change: W
+  Literals at recovered RETLW exits: W = 0x00
+
+I/O configuration at 0x004:
+  TRIS=0x3C: requested outputs GP0, GP1; inputs GP2, GP3, GP4, GP5
+  Pin availability also depends on oscillator, MCLR and T0CS settings.
+  Effective outputs after TRIS: GP0, GP1. Pin overrides: GP2=t0cki; GP3=input_only.
+
+Fixed loop 0x011..0x016: 500027 cycles = 500.027 ms per pass (assuming no reset).
+
+Natural loops (recovered CFG):
+  0x007: 7 instructions, depth 1, latch(es) 0x00D; counter 0x0B permits at most 2 completed passes
+  0x011: 6 instructions, depth 1, latch(es) 0x016
+  0x019: 10 instructions, depth 1, latch(es) 0x022; counter 0x09 permits at most 4 completed passes
+  0x01B: 6 instructions, depth 2, latch(es) 0x020; counter 0x08 permits at most 200 completed passes
+  0x01D: 2 instructions, depth 3, latch(es) 0x01E; counter 0x07 permits at most 207 completed passes
+  0x026: 6 instructions, depth 1, latch(es) 0x02B; counter 0x08 permits at most 65 completed passes
+  0x028: 2 instructions, depth 2, latch(es) 0x029; counter 0x07 permits at most 255 completed passes
+
+GPIO access profile (instruction sites):
+  GP0: 0 bit-test, 5 latch-write, 0 read-modify-write; pin 7 (GP0)
+  GP1: 0 bit-test, 5 latch-write, 0 read-modify-write; pin 6 (GP1)
+  GP2: 0 bit-test, 5 latch-write, 0 read-modify-write; pin 5 (GP2/T0CKI)
+  GP3: 0 bit-test, 5 latch-write, 0 read-modify-write; pin 4 (GP3/MCLR/VPP, input only)
+  GP4: 0 bit-test, 5 latch-write, 0 read-modify-write; pin 3 (GP4/OSC2)
+  GP5: 0 bit-test, 5 latch-write, 0 read-modify-write; pin 2 (GP5/OSC1/CLKIN)
+  After TRIS at 0x004, definite GPIO outputs: GP0, GP1
+
+Resources:
+  Program memory: 46/512 words programmed, 46 reachable, 0 speculative, 466 erased
+  Erased ranges: 0x02D-0x1FE
+  RAM: 5/25 general-purpose bytes accessed
+  Never accessed: 0x0C-0x1F
+  Call depth: 1/2 levels (start -> delay_49988cy_024)
+
+Firmware checks:
+  Watchdog: disabled; CLRWDT at 0 site(s), SLEEP at 0 site(s); 0 inescapable loop(s) without CLRWDT
+  OSCCAL: written at 1 site(s); factory value from the reset vector
+
+Speculative code, loop candidates and inferred intent require review; unknown computed jumps can leave discovery incomplete.
+Timing uses the selected clock; peripheral resets and oscillator tolerances can change observed behavior.

@@ -1,0 +1,52 @@
+{
+  "description": "Staircase-light (push-button timer) controller with intentional leftovers. At power-up it self-tests the button input on GP3: if it is already low (stuck/shorted switch) it lights the FAULT LED on GP1 and halts in a 'goto $' loop. Otherwise it waits for a press, switches the lamp relay on GP2 on for 240 ticks of 250 ms (60 s), restarts the 60 s if the button is pressed again, and toggles a warning LED on GP0 every tick (2 Hz blink) during the last ~5 s (ticks < 20), then turns everything off and waits again. The image also contains dead code: a never-called debug routine (old_flash), a delay routine reachable only from dead code (old_delay), an uncalled RETLW table (dim_table), three unreachable instructions after an unconditional goto, a block of data words (version 'V1.2' and serial 0x0A55) placed after the halt loop, and an unreachable runaway 'goto $' trap. Code protection is enabled in the config word.",
+  "clock_hz": 4000000,
+  "functions": [
+    {"addr": "0x000", "name": "reset", "role": "init", "params": "W = OSCCAL", "returns": "", "notes": "movwf OSCCAL; goto init (0x023)"},
+    {"addr": "0x002", "name": "delay_250ms", "role": "delay", "params": "", "returns": "W = 0", "notes": "250 x 1 ms nested loop; 250005 cycles incl. CALL"},
+    {"addr": "0x00C", "name": "old_flash", "role": "dead", "params": "", "returns": "W = 0", "notes": "DEAD: never called; would flash the lamp 3 times using old_delay"},
+    {"addr": "0x015", "name": "old_delay", "role": "dead", "params": "", "returns": "W = 0", "notes": "DEAD: ~154 ms delay (200 x 256-pass loop); referenced only by old_flash (0x00F, 0x011) and unreachable code (0x03E)"},
+    {"addr": "0x01D", "name": "dim_table", "role": "dead", "params": "W = index (andlw 0x03)", "returns": "W = 0, 64, 160, 255", "notes": "DEAD: RETLW table never called"},
+    {"addr": "0x023", "name": "init", "role": "init", "params": "", "returns": "", "notes": "clrf GPIO, OPTION=0x8F, TRIS=0x08, self-test: GP3 low -> goto fault (0x040); falls into idle"},
+    {"addr": "0x02A", "name": "idle", "role": "main", "params": "", "returns": "", "notes": "lamp and warning LED off; wait_btn (0x02C) polls GP3 low"},
+    {"addr": "0x02E", "name": "retrigger", "role": "main", "params": "", "returns": "", "notes": "ticks=240, lamp on; on_loop (0x031): delay 250 ms, re-press -> retrigger, warning blink when ticks<20, decfsz ticks, then goto idle"},
+    {"addr": "0x040", "name": "fault", "role": "error_handler", "params": "", "returns": "", "notes": "bsf GPIO,1 (FAULT LED) then goto $ (halt at 0x041)"}
+  ],
+  "tables": [
+    {"addr": "0x01F", "kind": "retlw", "entries": 4, "notes": "DEAD table (dim levels 0,64,160,255); indexed via addwf PCL,F at 0x01E after andlw 0x03 at 0x01D; never called"}
+  ],
+  "variables": [
+    {"addr": "0x07", "name": "ticks", "role": "countdown timer (250 ms ticks of lamp-on time)"},
+    {"addr": "0x08", "name": "d_outer", "role": "delay counter (outer)"},
+    {"addr": "0x09", "name": "d_inner", "role": "delay counter (inner)"},
+    {"addr": "0x0A", "name": "old_cnt", "role": "loop counter used only by dead code"}
+  ],
+  "io_setup": [
+    {"addr": "0x025", "instr": "option", "value": "0x8F", "meaning": "wake-up disabled, weak pull-ups ON (GP3 button), T0CS=0 so GP2 can drive the relay, prescaler to WDT"},
+    {"addr": "0x027", "instr": "tris", "value": "0x08", "meaning": "GP3 input (button); GP0 warning LED, GP1 fault LED, GP2 relay, GP4, GP5 outputs"}
+  ],
+  "timing": [
+    {"call_site_or_routine": "0x002", "cycles": 250005, "exact": true, "notes": "call delay_250ms including CALL and RETLW: 2+1+1+250*1000-1+2"},
+    {"call_site_or_routine": "0x031", "cycles": 250015, "exact": true, "notes": "one on_loop tick, button released, outside the warning phase (250016 in the warning phase); 240 ticks = ~60.004 s lamp-on time"},
+    {"call_site_or_routine": "0x015", "cycles": 154205, "exact": true, "notes": "old_delay including CALL/RETLW (dead code, never executed)"}
+  ],
+  "behaviors": [
+    "push-button staircase light timer: press GP3 -> relay on GP2 on for 60 s",
+    "pressing again while the lamp is on restarts the 60 s period",
+    "warning LED on GP0 blinks at 2 Hz (toggles every 250 ms) during the last ~5 s before switch-off",
+    "power-on self test: button already pressed at reset -> FAULT LED on GP1 and halt forever (goto $ at 0x041)",
+    "code protection is enabled (config word 0xFE2: CP on, MCLR off, WDT off, internal RC)",
+    "contains dead code: old_flash (0x00C), old_delay (0x015), dim_table (0x01D), unreachable block 0x03D-0x03F",
+    "contains embedded non-code data: version string 'V1.2' (0x042-0x045) and serial number 0x0A55 (0x046) followed by padding"
+  ],
+  "edge_cases": [
+    "0x03D-0x03F (bsf/call old_delay/goto idle) follow an unconditional goto at 0x03C and have no references: unreachable",
+    "old_delay is CALLed, but only from dead code; a reachability analysis should mark it dead, a naive one will not",
+    "dim_table has the classic andlw/addwf PCL,F/retlw shape but is never called: dead table",
+    "0x042-0x048 are dw data placed after 'goto $' at 0x041: 0x056 ('V', no valid instruction), 0x031/0x02E/0x032 ('1','.','2' decode as movwf 0x11/0x0E/0x12), 0x0A55 (decodes as goto 0x055 -- a target in unprogrammed memory), 0x000 (nop), 0x0FFF (xorlw 0xFF); none must be treated as code or as a branch target",
+    "0x049 'goto $' runaway trap is unreachable",
+    "goto $ at 0x041 is a reachable halt (only when the button is stuck at power-up)",
+    "subwf ticks,W / btfsc STATUS,C at 0x035-0x036 is an unsigned compare ticks >= 20",
+    "config word has code protect ON (0xFE2)"
+  ]
+}

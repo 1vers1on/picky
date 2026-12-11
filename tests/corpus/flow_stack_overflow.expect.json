@@ -1,0 +1,160 @@
+{
+  "description": "Door-bell 'ding-dong' chime with a deliberate, documented stack-overflow bug. It waits for a debounced press of the button on GP3 (20 consecutive 1 ms low samples), lights an LED on GP0 and plays two square-wave tones on a piezo on GP2: 784 Hz for 200 cycles (~255 ms) then 660 Hz for 255 cycles (~386 ms). The call chain main_loop -> play_chime -> play_tone -> half_period is 3 levels deep, exceeding the 2-level hardware stack: the return address into main_loop is lost, and play_chime's final RETLW (0x019) returns to 0x018 (the instruction after its second 'call play_tone'), so the CPU loops forever on 'bcf GPIO,0 / retlw 0'. Net effect: the chime plays exactly once after reset, then the device hangs with the LED off and ignores the button.",
+  "clock_hz": 4000000,
+  "functions": [
+    {
+      "addr": "0x000",
+      "name": "reset",
+      "role": "init",
+      "params": "W = OSCCAL",
+      "returns": "",
+      "notes": "movwf OSCCAL; goto init (0x028)"
+    },
+    {
+      "addr": "0x002",
+      "name": "half_period",
+      "role": "delay",
+      "params": "period (0x07) = loop count",
+      "returns": "W = 0",
+      "notes": "leaf delay, 3*period+5 cycles incl. CALL/RETLW; reached at call depth 3 via play_chime"
+    },
+    {
+      "addr": "0x007",
+      "name": "play_tone",
+      "role": "sound",
+      "params": "W = number of cycles, period (0x07) preset",
+      "returns": "W = 0",
+      "notes": "toggles GP2: bsf, call half_period, bcf, call half_period, decfsz loop; period of one cycle = 6*period+15 cycles"
+    },
+    {
+      "addr": "0x00F",
+      "name": "play_chime",
+      "role": "sound",
+      "params": "",
+      "returns": "never returns correctly (stack overflow)",
+      "notes": "LED on, play_tone(200) at period 210 (784 Hz), play_tone(255) at period 250 (660 Hz), LED off, retlw -> loops to 0x018 forever"
+    },
+    {
+      "addr": "0x01A",
+      "name": "delay_1ms",
+      "role": "delay",
+      "params": "",
+      "returns": "W = 0",
+      "notes": "1001 cycles incl. CALL/RETLW"
+    },
+    {
+      "addr": "0x020",
+      "name": "wait_press",
+      "role": "input",
+      "params": "",
+      "returns": "W = 0",
+      "notes": "debounce: requires GP3 low for 20 consecutive delay_1ms samples; restarts count on any high sample; legal call depth 2"
+    },
+    {
+      "addr": "0x028",
+      "name": "init",
+      "role": "init",
+      "params": "",
+      "returns": "",
+      "notes": "clrf GPIO, OPTION=0x9F, TRIS=0x3A; falls into main_loop"
+    },
+    {
+      "addr": "0x02D",
+      "name": "main_loop",
+      "role": "main",
+      "params": "",
+      "returns": "",
+      "notes": "call wait_press, call play_chime, wait for release (0x02F, unreachable in practice after the bug), goto main_loop"
+    }
+  ],
+  "tables": [],
+  "variables": [
+    {
+      "addr": "0x07",
+      "name": "period",
+      "role": "tone half-period loop count (sets pitch)"
+    },
+    {
+      "addr": "0x08",
+      "name": "cycles",
+      "role": "tone cycle counter (sets duration)"
+    },
+    {
+      "addr": "0x09",
+      "name": "dcnt",
+      "role": "delay counter (half_period and delay_1ms)"
+    },
+    {
+      "addr": "0x0A",
+      "name": "dbc",
+      "role": "debounce sample counter"
+    }
+  ],
+  "io_setup": [
+    {
+      "addr": "0x02A",
+      "instr": "option",
+      "value": "0x9F",
+      "meaning": "wake-up disabled, weak pull-ups ON (GP3 button), T0CS=0 so GP2 can drive the piezo, T0SE=1, prescaler to WDT 1:128"
+    },
+    {
+      "addr": "0x02C",
+      "instr": "tris",
+      "value": "0x3A",
+      "meaning": "GP0 (LED) and GP2 (piezo) outputs; GP1, GP3, GP4, GP5 inputs"
+    }
+  ],
+  "timing": [
+    {
+      "call_site_or_routine": "0x002",
+      "cycles": 635,
+      "exact": true,
+      "notes": "half_period with period=210 including CALL and RETLW (3*period+5)"
+    },
+    {
+      "call_site_or_routine": "0x008",
+      "cycles": 1275,
+      "exact": true,
+      "notes": "play_tone square-wave period with period=210: 6*210+15 = 1275 cycles -> 784.3 Hz; with period=250: 1515 cycles -> 660.1 Hz"
+    },
+    {
+      "call_site_or_routine": "0x013",
+      "cycles": 255004,
+      "exact": true,
+      "notes": "call play_tone with W=200, period=210, including CALL and RETLW (~255 ms 'ding')"
+    },
+    {
+      "call_site_or_routine": "0x017",
+      "cycles": 386329,
+      "exact": true,
+      "notes": "call play_tone with W=255, period=250, including CALL and RETLW (~386 ms 'dong')"
+    },
+    {
+      "call_site_or_routine": "0x024",
+      "cycles": 1001,
+      "exact": true,
+      "notes": "call delay_1ms including CALL and RETLW: 2+1+1+(249*4-1)+2"
+    },
+    {
+      "call_site_or_routine": "0x020",
+      "cycles": 20125,
+      "exact": true,
+      "notes": "call wait_press with GP3 held low the whole time, including CALL and RETLW: 2+2+20*(2+1001+3)-1+2 (~20 ms); any high sample restarts the count"
+    }
+  ],
+  "behaviors": [
+    "waits for a debounced button press on GP3 (active low, ~20 ms)",
+    "lights LED on GP0 and plays a two-tone chime on GP2: ~784 Hz for ~255 ms then ~660 Hz for ~386 ms",
+    "BUG: call depth 3 (main_loop 0x02E -> play_chime 0x013/0x017 -> play_tone 0x009/0x00B -> half_period) overflows the 2-level hardware stack",
+    "after the first chime, play_chime's RETLW at 0x019 returns to 0x018 instead of main_loop (0x02F); the CPU spins forever in 0x018-0x019 with the LED off",
+    "the button is ignored after the first chime; only a reset recovers (WDT is disabled)",
+    "main_loop -> wait_press -> delay_1ms is a legal 2-level chain"
+  ],
+  "edge_cases": [
+    "maximum static call depth is 3 (main_loop -> play_chime -> play_tone -> half_period); a good analyzer should flag stack overflow on the 2-level stack",
+    "release loop at 0x02F-0x031 is statically reachable but dynamically never executed after the bug",
+    "first tone returns correctly; only the final return of play_chime is corrupted (stack ends as [0x018, 0x018])",
+    "wait_press restart target is its own entry (goto 0x020 from 0x023), not a separate function",
+    "no tables in this program; no movlw at 0x1FF in the image"
+  ]
+}

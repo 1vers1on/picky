@@ -1,0 +1,60 @@
+{
+  "description": "RC-timing pseudo-ADC with an 8-sample moving-average filter, a hysteresis alarm and a software-PWM LED. At reset all general purpose RAM 0x07-0x1F is cleared through FSR/INDF (INCFSZ FSR terminates because FSR bits 7:5 read as 1, so 0x1F reads 0xFF and wraps to 0). Each main-loop pass: read_rc discharges a capacitor on GP0 (output low for 53 us), switches GP0 to input and counts 5-cycle loop passes until the pin reads high (0..255, saturating); filter stores the sample in a ring buffer at 0x18-0x1F indexed through FSR (head & 7), maintains a 16-bit running sum (subtract the overwritten oldest sample, add the new one) and computes avg = sum / 8 with three 16-bit right shifts; GP1 alarm turns on when avg >= 160 and off when avg < 96; then 4 software-PWM frames of 256 steps drive GP2 high while step < avg (brightness proportional to the filtered reading).",
+  "clock_hz": 4000000,
+  "functions": [
+    {"addr": "0x000", "name": "reset", "role": "init", "params": "W = OSCCAL", "returns": "", "notes": "movwf OSCCAL; goto main (0x031)"},
+    {"addr": "0x002", "name": "delay_w", "role": "delay", "params": "W = N", "returns": "W = 0", "notes": "3*N+4 cycles incl. CALL; used for the 53 us capacitor discharge"},
+    {"addr": "0x006", "name": "read_rc", "role": "adc", "params": "none", "returns": "sample (0x08) = RC charge time in 5 us units, 255 = saturated; W = 0", "notes": "TRIS 0xF8 (discharge, GP0 low) -> delay_w(16) -> TRIS 0xF9 (GP0 input) -> count until GP0 high; incfsz overflow -> decf clamps to 255"},
+    {"addr": "0x014", "name": "filter", "role": "filter", "params": "sample, head (0x09), ring buffer 0x18-0x1F, sum_hi:sum_lo", "returns": "avg (0x0C) = moving average of the last 8 samples; head advanced; W = 0", "notes": "FSR = 0x18 + head (movlw buf / addwf head,W); running sum; head = (head+1) & 7; avg = sum >> 3 via bcf C / rrf hi / rrf lo x3"},
+    {"addr": "0x031", "name": "main", "role": "main", "params": "", "returns": "never", "notes": "RAM clear loop 0x031-0x035, option/tris, then main_loop (0x03B)"}
+  ],
+  "tables": [],
+  "variables": [
+    {"addr": "0x07", "name": "flags", "role": "flags: bit0 = alarm currently on (hysteresis state)"},
+    {"addr": "0x08", "name": "sample", "role": "latest RC/ADC reading"},
+    {"addr": "0x09", "name": "head", "role": "ring buffer write index 0..7"},
+    {"addr": "0x0A", "name": "sum_lo", "role": "running sum of buffer, low byte"},
+    {"addr": "0x0B", "name": "sum_hi", "role": "running sum of buffer, high byte"},
+    {"addr": "0x0C", "name": "avg", "role": "moving average (sum/8), PWM duty and alarm input"},
+    {"addr": "0x0D", "name": "tmp_hi", "role": "scratch high byte for the divide-by-8"},
+    {"addr": "0x0E", "name": "pwm_step", "role": "software PWM phase counter 0..255"},
+    {"addr": "0x0F", "name": "frames", "role": "PWM frames per sample (4)"},
+    {"addr": "0x10", "name": "dly_cnt", "role": "delay_w counter"},
+    {"addr": "0x18", "name": "buf", "role": "8-byte circular sample buffer 0x18-0x1F"}
+  ],
+  "io_setup": [
+    {"addr": "0x037", "instr": "option", "value": "0xDF", "meaning": "wake-up off, pull-ups off, T0CS=0 so GP2 can be the PWM output, prescaler to WDT"},
+    {"addr": "0x03A", "instr": "tris", "value": "0xF9", "meaning": "GP0 input (RC sense, measuring), GP1 (alarm) and GP2 (PWM LED) outputs"},
+    {"addr": "0x008", "instr": "tris", "value": "0xF8", "meaning": "in read_rc: GP0 becomes an output (latch 0) to discharge the capacitor"},
+    {"addr": "0x00D", "instr": "tris", "value": "0xF9", "meaning": "in read_rc: GP0 back to input so the capacitor charges through the pot"}
+  ],
+  "timing": [
+    {"call_site_or_routine": "0x00E", "cycles": 5, "exact": true, "notes": "rc_loop iteration while GP0 is still low (btfsc skip 2 + incfsz 1 + goto 2): 1 count = 5 us, full scale 255 counts = 1.275 ms"},
+    {"call_site_or_routine": "0x03B", "cycles": 296, "exact": false, "notes": "call read_rc incl. CALL/RETLW = 66 + 5*sample cycles (296 for sample = 46); discharge pulse is 53 cycles of delay_w plus the surrounding instructions"},
+    {"call_site_or_routine": "0x00A", "cycles": 52, "exact": true, "notes": "call delay_w(16) incl. CALL/RETLW (53 with the movlw at 0x009)"},
+    {"call_site_or_routine": "0x03C", "cycles": 32, "exact": true, "notes": "call filter incl. CALL/RETLW, data independent"},
+    {"call_site_or_routine": "0x04E", "cycles": 2307, "exact": true, "notes": "one software PWM frame: clrf + 256 steps x 9 cycles (last step 8) + decfsz/goto; PWM period ~2.3 ms (~434 Hz)"},
+    {"call_site_or_routine": "0x03B", "cycles": 9566, "exact": false, "notes": "main_loop period ~ 9336 + 5*sample cycles (9566 at sample 46), i.e. ~100 samples per second"},
+    {"call_site_or_routine": "0x031", "cycles": 101, "exact": true, "notes": "RAM clear 0x031-0x035: movlw/movwf FSR + 25 x (clrf INDF, incfsz FSR, goto) - 1 = 101 cycles until the movlw at 0x036"}
+  ],
+  "behaviors": [
+    "clears all general-purpose RAM (0x07-0x1F) at startup using FSR/INDF",
+    "measures a resistor/capacitor charge time on GP0 as a poor-man's ADC (discharge via output low, then count until the input reads high)",
+    "the RC count saturates at 255 instead of wrapping",
+    "keeps the last 8 samples in a circular buffer (0x18-0x1F) and computes their average with a running 16-bit sum",
+    "moving average = sum / 8 using three right shifts",
+    "alarm output GP1 with hysteresis: on when average >= 160, off when average < 96",
+    "software PWM on GP2 with 256 steps; duty cycle = average/256 (LED brightness follows the filtered reading)",
+    "about 100 samples per second (4 PWM frames per sample)"
+  ],
+  "edge_cases": [
+    "RAM clear uses 'incfsz FSR,F' as loop terminator: works only because unimplemented FSR bits 7:5 read as 1 (0x1F reads 0xFF)",
+    "the RAM clear loop clears the variables via INDF; a disassembler should not mistake 'clrf INDF' for clearing register 0",
+    "pointer arithmetic without ADDLW: 'movlw 0x18 / addwf head,W / movwf FSR'",
+    "the same pin is switched between output and input with two different TRIS constants (0xF8/0xF9) at runtime",
+    "read_rc re-clears the GP0 latch before driving it, since BSF/BCF on GPIO elsewhere (PWM, alarm) are read-modify-write",
+    "16-bit add/subtract of an 8-bit value with carry/borrow into the high byte (btfss C / decf hi; btfsc C / incf hi)",
+    "PWM step uses balanced 'btfss C / bsf ; btfsc C / bcf' so both paths take 9 cycles",
+    "factory OSCCAL 'movlw 0x54' at 0x1FF (chip read-out style image)"
+  ]
+}

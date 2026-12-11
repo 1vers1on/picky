@@ -1,0 +1,44 @@
+{
+  "description": "Classic two-LED blinker. After writing the factory OSCCAL value (movlw 0x90 at the 0x1FF reset vector) it makes GP0 and GP1 outputs, flashes both LEDs together twice (50 ms on / 50 ms off) as a power-up signature, then alternates GP0 and GP1 every ~500 ms forever (each LED blinks at ~1 Hz, 50 % duty, in anti-phase). Output changes go through a shadow register. Delays are classic nested DECFSZ loops: a 3-level 500 ms delay and a 2-level 50 ms delay, both using the 'decfsz / goto $-1' inner-loop idiom.",
+  "clock_hz": 4000000,
+  "functions": [
+    {"addr": "0x000", "name": "reset_init", "role": "init", "params": "W = OSCCAL value from 0x1FF", "returns": "", "notes": "movwf OSCCAL, clear outputs, tris 0x3C at 0x004; start-up double flash loop at 0x007-0x00D; falls into main_loop at 0x011"},
+    {"addr": "0x011", "name": "main_loop", "role": "main", "params": "", "returns": "never", "notes": "call delay_500ms, xor shadow with 0x03, copy shadow to GPIO, goto 0x011"},
+    {"addr": "0x017", "name": "delay_500ms", "role": "delay", "params": "none (constants 4/200/207 loaded inside)", "returns": "W = 0", "notes": "3-level nested decfsz loop, inner loop decfsz/goto $-1 at 0x01D/0x01E; clobbers 0x07,0x08,0x09"},
+    {"addr": "0x024", "name": "delay_50ms", "role": "delay", "params": "none (constants 65/255)", "returns": "W = 0", "notes": "2-level nested decfsz loop, inner loop decfsz/goto $-1 at 0x028/0x029; clobbers 0x07,0x08"}
+  ],
+  "tables": [],
+  "variables": [
+    {"addr": "0x07", "name": "d1", "role": "delay counter (innermost)"},
+    {"addr": "0x08", "name": "d2", "role": "delay counter (middle)"},
+    {"addr": "0x09", "name": "d3", "role": "delay counter (outer, delay_500ms only)"},
+    {"addr": "0x0A", "name": "gp_shadow", "role": "GPIO output shadow register"},
+    {"addr": "0x0B", "name": "flash_cnt", "role": "loop counter for start-up flashes (2)"}
+  ],
+  "io_setup": [
+    {"addr": "0x004", "instr": "tris", "value": "0x3C", "meaning": "GP0, GP1 outputs; GP2-GP5 inputs"}
+  ],
+  "timing": [
+    {"call_site_or_routine": "0x017", "cycles": 500021, "exact": true, "notes": "delay_500ms including the 2-cycle CALL and the RETLW (500019 without the CALL) = 500.021 ms"},
+    {"call_site_or_routine": "0x024", "cycles": 49990, "exact": true, "notes": "delay_50ms including CALL and RETLW (49988 without the CALL) = 49.99 ms"},
+    {"call_site_or_routine": "0x011", "cycles": 500027, "exact": true, "notes": "one main_loop iteration = time between LED toggles (call 500021 + movlw/xorwf/movf/movwf 4 + goto 2); LED period 1000054 cycles -> ~0.99995 Hz"},
+    {"call_site_or_routine": "0x1FF", "cycles": 199982, "exact": true, "notes": "from execution of the reset-vector movlw at 0x1FF until main_loop (0x011) is first reached (two start-up flashes)"}
+  ],
+  "behaviors": [
+    "loads OSCCAL from the factory movlw at 0x1FF (movwf OSCCAL at 0x000)",
+    "configures GP0 and GP1 as outputs (tris 0x3C)",
+    "power-up signature: both LEDs flash together twice, 50 ms on / 50 ms off",
+    "GP0 and GP1 alternate (anti-phase) every ~500 ms, i.e. each LED blinks at ~1 Hz with 50 % duty",
+    "GPIO is written from a shadow register (0x0A) to avoid read-modify-write problems",
+    "delay_500ms is a 3-level nested DECFSZ delay (4 x 200 x 207), delay_50ms is 2-level (65 x 255)",
+    "no OPTION write, no timer, no watchdog, no inputs used"
+  ],
+  "edge_cases": [
+    "0x1FF holds movlw 0x90: it is the reset vector / OSCCAL value, execution wraps to 0x000; it is not a normal subroutine",
+    "'goto $-1' inner loops at 0x01E and 0x029 jump back to the decfsz immediately before them",
+    "unprogrammed words 0x02D-0x1FE read as 0xFFF (xorlw 0xFF) and must not be treated as code",
+    "no OPTION instruction: GP2 stays in T0CKI mode (OPTION reset value 0xFF) but GP2 is unused",
+    "startup_flash writes GPIO directly (movwf GPIO / clrf GPIO) while main_loop uses the shadow register",
+    "config word 0xFEA = IntRC, WDT off, CP off, MCLRE off"
+  ]
+}

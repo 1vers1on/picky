@@ -1,0 +1,50 @@
+{
+  "description": "Debounced push-button LED controller. A button on GP3 (active low, internal weak pull-ups enabled, MCLR disabled) is sampled once per ~1 ms main-loop tick with an integrating debounce: a level change is accepted only after 20 consecutive differing samples. A short press toggles the LED on GP0 (acted on at release). Holding the button for 1024 ticks (~1 s) enters blink mode, in which the LED toggles every 250 ticks (2 Hz); the release ending a long press is ignored, and a later short press leaves blink mode with the LED off. GPIO is driven from a shadow register.",
+  "clock_hz": 4000000,
+  "functions": [
+    {"addr": "0x000", "name": "reset", "role": "init", "params": "W = OSCCAL", "returns": "", "notes": "movwf OSCCAL; goto init (0x013)"},
+    {"addr": "0x002", "name": "delay_1ms", "role": "delay", "params": "none", "returns": "W = 0", "notes": "245 passes of nop/decfsz/goto; 983 cycles (985 with CALL); main loop tick ~1 ms"},
+    {"addr": "0x008", "name": "blink_tick", "role": "timer/led", "params": "none", "returns": "W = 0", "notes": "called only when flags.1 (blink mode) set; counts blink_cnt to 250, then toggles LED via shadow; early return retlw 0 at 0x00C"},
+    {"addr": "0x013", "name": "init", "role": "init", "params": "", "returns": "", "notes": "option 0x9F (weak pull-ups on), clear shadow/GPIO, tris 0x3E, clear flags/db_cnt/blink_cnt"},
+    {"addr": "0x01C", "name": "main_loop", "role": "main", "params": "", "returns": "never", "notes": "debounce state machine: sample_up 0x021, sample_down 0x024, differs 0x026, on_press 0x030, on_release 0x034, toggle_led 0x03B, update_led 0x03D, still_held 0x040, no_change 0x04E"}
+  ],
+  "tables": [],
+  "variables": [
+    {"addr": "0x07", "name": "flags", "role": "flags: bit0 debounced pressed, bit1 blink mode, bit2 long press handled"},
+    {"addr": "0x08", "name": "db_cnt", "role": "debounce counter (consecutive differing samples)"},
+    {"addr": "0x09", "name": "hold_lo", "role": "hold-time counter low byte (ms)"},
+    {"addr": "0x0A", "name": "hold_hi", "role": "hold-time counter high byte; ==4 means long press (1024 ms)"},
+    {"addr": "0x0B", "name": "blink_cnt", "role": "blink-mode tick counter 0..249"},
+    {"addr": "0x0C", "name": "dly", "role": "delay counter (delay_1ms)"},
+    {"addr": "0x0D", "name": "gp_shadow", "role": "GPIO output shadow register"}
+  ],
+  "io_setup": [
+    {"addr": "0x014", "instr": "option", "value": "0x9F", "meaning": "/GPWU=1 (wake-on-change off), /GPPU=0 (weak pull-ups ON for GP0/GP1/GP3), T0CS=0, T0SE=1, PSA=1 (prescaler to WDT), PS=111"},
+    {"addr": "0x018", "instr": "tris", "value": "0x3E", "meaning": "GP0 output (LED); GP1-GP5 inputs (GP3 = button)"}
+  ],
+  "timing": [
+    {"call_site_or_routine": "0x002", "cycles": 985, "exact": true, "notes": "delay_1ms including CALL and RETLW (983 without CALL)"},
+    {"call_site_or_routine": "0x01C", "cycles": 995, "exact": true, "notes": "one idle main-loop pass (button released and stable, blink mode off) = debounce sample period ~1 ms; other paths are a few cycles longer"},
+    {"call_site_or_routine": "0x026", "cycles": 20000, "exact": false, "notes": "debounce: 20 consecutive differing samples ~= 20 ms before a press/release is accepted"},
+    {"call_site_or_routine": "0x040", "cycles": 1024000, "exact": false, "notes": "long press threshold: 1024 held ticks (~1.02 s) after the debounced press"},
+    {"call_site_or_routine": "0x008", "cycles": 250000, "exact": false, "notes": "blink mode toggles the LED every 250 ticks (~250 ms) -> 2 Hz blink"}
+  ],
+  "behaviors": [
+    "enables internal weak pull-ups (OPTION /GPPU=0) for the active-low button on GP3",
+    "GP3 is a digital input because MCLRE is off in the config word",
+    "samples the button every ~1 ms and debounces with an integrating counter (20 stable samples ~20 ms) on both press and release",
+    "short press toggles the LED on GP0, acted on at the debounced release",
+    "holding the button ~1 s enters blink mode: LED toggles every ~250 ms (2 Hz)",
+    "the release that ends a long press is ignored; a short press in blink mode exits blink mode and turns the LED off",
+    "LED output uses a shadow register (0x0D) copied to GPIO"
+  ],
+  "edge_cases": [
+    "conditional call: btfsc flags,1 / call blink_tick at 0x01D-0x01E",
+    "blink_tick has two exits: early retlw 0 at 0x00C and final retlw 0 at 0x012",
+    "16-bit increment idiom: incf hold_lo / btfsc STATUS,Z / incf hold_hi at 0x043-0x045",
+    "differs (0x026) is reached both by fall-through from sample_down and by goto from sample_up",
+    "state toggle by xorwf flags,f with mask 0x01 (0x02C-0x02D) followed by test of the new state",
+    "0x1FF holds movlw 0x7C (factory OSCCAL / reset vector)",
+    "many branches target main_loop (0x01C); the main loop has no single back-edge"
+  ]
+}

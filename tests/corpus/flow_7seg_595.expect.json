@@ -1,0 +1,50 @@
+{
+  "description": "Hexadecimal up-counter on a common-cathode 7-segment display driven through a 74HC595 shift register (GP0=SER, GP1=SRCLK, GP2=RCLK). Every ~500 ms the digit (0..F) is converted to a segment pattern with a 16-entry RETLW table, shifted out MSB-first with a clock pulse per bit, then latched. Holding the push-button on GP3 (active low, internal pull-up) freezes the count. A factory OSCCAL movlw sits at the reset vector 0x1FF.",
+  "clock_hz": 4000000,
+  "functions": [
+    {"addr": "0x000", "name": "reset", "role": "init", "params": "W = OSCCAL value from 0x1FF", "returns": "", "notes": "movwf OSCCAL then goto init (0x02D)"},
+    {"addr": "0x002", "name": "seg_table", "role": "table", "params": "W = hex digit (masked to 0..15 by andlw 0x0F)", "returns": "W = 7-segment pattern, bit0=a..bit6=g, common cathode (1 = lit)", "notes": "andlw 0x0F / addwf PCL,F / 16x retlw"},
+    {"addr": "0x014", "name": "shift_out", "role": "spi_tx", "params": "W = byte to shift out MSB first", "returns": "W = 0", "notes": "bit-banged 74HC595 write: SER=GP0, calls clock_pulse per bit (SRCLK=GP1), then pulses RCLK=GP2 to latch; uses sreg(0x08), bitcnt(0x09); call depth 2"},
+    {"addr": "0x021", "name": "clock_pulse", "role": "io", "params": "", "returns": "W = 0", "notes": "leaf: bsf/bcf GPIO,1 (one SRCLK pulse)"},
+    {"addr": "0x024", "name": "delay_ms", "role": "delay", "params": "W = number of milliseconds (0 = 256)", "returns": "W = 0", "notes": "two nested decfsz loops, exactly 1000 cycles per ms"},
+    {"addr": "0x02D", "name": "init", "role": "init", "params": "", "returns": "", "notes": "clrf GPIO, OPTION=0x8F, TRIS=0x08, digit=0; falls through into main_loop"},
+    {"addr": "0x033", "name": "main_loop", "role": "main", "params": "", "returns": "", "notes": "endless loop: lookup, shift out, 2x250 ms delay, wait while button held, digit=(digit+1)&15"}
+  ],
+  "tables": [
+    {"addr": "0x004", "kind": "retlw", "entries": 16, "notes": "hex digit -> 7-seg pattern (0x3F,0x06,0x5B,0x4F,0x66,0x6D,0x7D,0x07,0x7F,0x6F,0x77,0x7C,0x39,0x5E,0x79,0x71); indexed by W via addwf PCL,F at 0x003, index masked by andlw 0x0F at 0x002"}
+  ],
+  "variables": [
+    {"addr": "0x07", "name": "digit", "role": "counter (displayed hex digit 0..15)"},
+    {"addr": "0x08", "name": "sreg", "role": "shift buffer for shift_out"},
+    {"addr": "0x09", "name": "bitcnt", "role": "loop counter (8 bits) in shift_out"},
+    {"addr": "0x0A", "name": "dly_ms", "role": "delay counter (outer, ms)"},
+    {"addr": "0x0B", "name": "dly_in", "role": "delay counter (inner)"}
+  ],
+  "io_setup": [
+    {"addr": "0x02F", "instr": "option", "value": "0x8F", "meaning": "wake-on-change disabled, weak pull-ups ENABLED (for GP3 button), T0CS=0 internal clock so GP2 is usable as output, prescaler to WDT 1:128"},
+    {"addr": "0x031", "instr": "tris", "value": "0x08", "meaning": "GP3 input; GP0,GP1,GP2,GP4,GP5 outputs"}
+  ],
+  "timing": [
+    {"call_site_or_routine": "0x024", "cycles": 1002, "exact": true, "notes": "delay_ms with W=1: 1000*W+2 cycles from first instruction through RETLW, excluding the CALL; 1000*W+4 including the CALL (call delay_ms with W=250 costs 250004 cycles)"},
+    {"call_site_or_routine": "0x037", "cycles": 250004, "exact": true, "notes": "call delay_ms with W=250, including CALL and RETLW (=250.004 ms)"},
+    {"call_site_or_routine": "0x035", "cycles": 112, "exact": true, "notes": "call shift_out including CALL/RETLW: 3 setup + 8 bits*13 - 1 + 2 latch + 2 retlw + 2 call"},
+    {"call_site_or_routine": "0x034", "cycles": 7, "exact": true, "notes": "call seg_table incl. CALL(2)+andlw(1)+addwf PCL(2)+RETLW(2)"},
+    {"call_site_or_routine": "0x033", "cycles": 500137, "exact": true, "notes": "one main_loop iteration (button not held) = 500.137 ms -> display advances at ~2 Hz"}
+  ],
+  "behaviors": [
+    "counts 0..F in hex on a 7-segment display, advancing about every 500 ms",
+    "uses a RETLW lookup table to convert a hex nibble to segment pattern (common cathode)",
+    "bit-bangs a 74HC595 shift register: GP0 data, GP1 shift clock, GP2 latch clock; MSB first",
+    "holding the button on GP3 low pauses the counter (busy-wait loop at 0x03A)",
+    "enables weak pull-ups and clears T0CS in OPTION so GP2 can be an output",
+    "delay_ms busy-waits exactly 1 ms per count at 4 MHz",
+    "counter wraps 15 -> 0 using andwf with 0x0F"
+  ],
+  "edge_cases": [
+    "reset vector at 0x1FF holds movlw 0x70 (OSCCAL) and execution wraps to 0x000",
+    "seg_table entry point 0x002 is a CALL target; the 16 RETLWs at 0x004-0x013 must be shown as table data/entries, not as separate functions",
+    "call depth reaches exactly 2 (main -> shift_out -> clock_pulse) which is legal on the 2-level stack",
+    "init at 0x02D falls through into main_loop at 0x033 without a jump",
+    "RETLW 0 is the only return; returned W is meaningless for shift_out/clock_pulse/delay_ms"
+  ]
+}
